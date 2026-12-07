@@ -26,7 +26,7 @@ export type SpatialUnit = string;
 export const isSpatialUnit = (value: unknown): value is SpatialUnit =>
   typeof value === 'string';
 
-export const CURRENT_SCHEMA_VERSION = 59 as const;
+export const CURRENT_SCHEMA_VERSION = 60 as const;
 
 export const linkNetworks = ['TDM', 'TMC', 'Rhino', 'OSM'] as const;
 export type LinkNetwork = typeof linkNetworks[number];
@@ -44,6 +44,8 @@ export type LinkTransfer = {
   operator?: TransferOperatorId;
   weight?: TransferWeight;
 };
+/** The selected aggregation scale supplies the target area layer. */
+export type AreaTransfer = Pick<LinkTransfer, 'operator' | 'weight'>;
 
 export type SpatialScaleDefinition = { name: string; latex: string };
 export type SpatialScaleDefinitions = Record<SpatialScaleDefinitionKey, SpatialScaleDefinition>;
@@ -275,6 +277,7 @@ export type KpiPrerequisite = {
 };
 
 export type SpatialScaleConfig = {
+  areaTransfer?: AreaTransfer;
   applicable: boolean;
   isBasicUnit: boolean;
   aggregationMethod: string;

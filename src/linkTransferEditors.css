@@ -5,9 +5,19 @@
   text-align: left;
 }
 
+.spatial-scale-formula-body.link-transfer-area {
+  display: block;
+  min-width: 0;
+}
+
 .link-transfer-display {
   padding: 8px 10px;
   border-top: 1px solid #dce4e8;
+}
+
+.link-transfer-area .link-transfer-heading > span {
+  color: #405d6a;
+  font-size: 11px;
 }
 
 .link-transfer-bar,

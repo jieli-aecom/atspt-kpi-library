@@ -4,9 +4,11 @@ import { createBlankConfig, createBlankKpi, prepareForExport, repairConfig } fro
 import { applyConfigDeletions, mergeConcurrentConfig } from '../src/configMerge.ts';
 import { linkConfigurationIssue } from '../src/linkConfigurationIssue.ts';
 import {
-  createTransferCall, displayTransferCall, displayTransferIssue, reconcileLinkTransfers, sourceSpatialLabel, sourceTransferCall, sourceTransferIssue, transferOperators
+  areaTransferCall, areaTransferIssue, createTransferCall, displayTransferCall, displayTransferIssue, reconcileLinkTransfers,
+  sourceSpatialLabel, sourceTransferCall, sourceTransferIssue, supportsAreaTransfer, transferOperators
 } from '../src/linkTransfers.ts';
 import type { DataSource, DataSourceField, KpiDataFieldSource, LinkTransfer } from '../src/types.ts';
+import { CURRENT_SCHEMA_VERSION, linkNetworks, spatialScaleKeys } from '../src/types.ts';
 
 const field = (id: string): DataSourceField => ({
   id, name: id, status: 'Ready', meaning: '', details: '', preprocessingNeeded: false,
@@ -50,6 +52,111 @@ test('link-to-area endpoints bind an area identifier and use the same weight rul
   assert.equal(createTransferCall('L2A_AVGW', 'counties', 'Rhino', value), undefined);
   assert.deepEqual(createTransferCall('L2A_AVGW', 'counties', 'Rhino', value, weight)?.arguments, ['counties', 'Rhino', value, weight]);
   assert.deepEqual(createTransferCall('L2A_MIN', 'counties', 'Rhino', value)?.arguments, ['counties', 'Rhino', value]);
+});
+
+test('schema 59 upgrades without changing typed networks, configured OSM transfers, or saved equations', () => {
+  const { config, kpi } = fixture();
+  kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_MAX' };
+  kpi.spatialScales.taz = { ...kpi.spatialScales.taz, applicable: true, formula: 'y', rightExpression: 'y' };
+  const previous = { ...repairConfig(config).config, schemaVersion: 59 };
+  const upgraded = repairConfig(previous).config;
+  assert.deepEqual(upgraded, { ...previous, schemaVersion: CURRENT_SCHEMA_VERSION });
+  assert.equal(upgraded.kpis[0].linkNetwork, 'Rhino');
+  assert.equal(upgraded.kpis[0].spatialScales.taz.areaTransfer, undefined);
+  assert.equal(upgraded.kpis[0].legacyOsmTransferPending, undefined);
+});
+
+test('each eligible area scale binds its own stable target and calculated link value on all four networks', () => {
+  const { config, kpi } = fixture();
+  config.spatialScaleDefinitions.taz.name = 'Travel zones';
+  for (const network of linkNetworks) {
+    kpi.linkNetwork = network;
+    for (const scale of spatialScaleKeys) {
+      const settings = kpi.spatialScales[scale];
+      settings.applicable = true;
+      assert.equal(supportsAreaTransfer(kpi, scale), scale !== 'link');
+      if (scale === 'link') continue;
+      settings.areaTransfer = { operator: 'L2A_MIN' };
+      assert.equal(areaTransferIssue(config, kpi, scale), undefined);
+      assert.deepEqual(areaTransferCall(config, kpi, scale), {
+        operator: 'L2A_MIN', arguments: [scale, network, { type: 'kpiResult', kpiId: kpi.id }]
+      });
+      settings.isBasicUnit = true;
+      assert.equal(supportsAreaTransfer(kpi, scale), false);
+      assert.equal(areaTransferCall(config, kpi, scale), undefined);
+      settings.isBasicUnit = false;
+    }
+  }
+  delete kpi.linkNetwork;
+  assert.equal(supportsAreaTransfer(kpi, 'taz'), false);
+  kpi.linkNetwork = 'TMC';
+  kpi.spatialScales.link.isBasicUnit = false;
+  assert.equal(supportsAreaTransfer(kpi, 'taz'), false);
+});
+
+test('area aggregation saves a weighted transfer alongside its equation and validates both field and equation weights', () => {
+  const { config, kpi } = fixture();
+  const settings = kpi.spatialScales.region;
+  settings.applicable = true;
+  settings.formula = settings.rightExpression = 'original';
+  settings.aggregationMethod = 'Original method';
+  const original = { ...settings };
+  settings.areaTransfer = { operator: 'L2A_AVGW', weight: { type: 'dataField', dataSourceId: 'speeds', fieldId: 'w' } };
+  assert.match(areaTransferIssue(config, kpi, 'region')!, /weight from a Rhino/);
+  const repaired = reconcileLinkTransfers(config).kpis[0].spatialScales.region;
+  assert.deepEqual(repaired.areaTransfer, { operator: 'L2A_AVGW' });
+  assert.equal(repaired.formula, original.formula);
+  settings.areaTransfer.weight.dataSourceId = 'attributes';
+  assert.deepEqual(areaTransferCall(config, kpi, 'region')?.arguments[3], settings.areaTransfer.weight);
+  const weight = { type: 'equation' as const, leftExpression: 'W_{Link}' };
+  settings.areaTransfer.weight = weight;
+  assert.match(areaTransferIssue(config, kpi, 'region')!, /weight/);
+  kpi.description.formulas = [{ name: 'Weights', items: [{
+    tag: '', leftExpression: weight.leftExpression, rightExpression: '1', formula: weight.leftExpression + '=1', generalExplanation: '', terms: []
+  }] }];
+  assert.deepEqual(areaTransferCall(config, kpi, 'region')?.arguments, ['region', 'Rhino', { type: 'kpiResult', kpiId: kpi.id }, weight]);
+  const restored = repairConfig(JSON.parse(JSON.stringify(prepareForExport(config)))).config;
+  const region = restored.kpis[0].spatialScales.region;
+  assert.deepEqual(region, settings);
+  delete region.areaTransfer;
+  assert.deepEqual(region, original);
+  settings.applicable = false;
+  const disabled = reconcileLinkTransfers(config).kpis[0].spatialScales.region;
+  assert.deepEqual(disabled, { ...original, applicable: false });
+});
+
+test('migrated KPIs with a pending OSM transfer must still finish every chosen area operator', () => {
+  const { config, kpi } = fixture();
+  kpi.linkNetwork = 'TDM';
+  kpi.legacyOsmTransferPending = true;
+  const target = kpi.spatialScales.cell;
+  target.applicable = true;
+  target.areaTransfer = {};
+  assert.match(linkConfigurationIssue(config)!, /Cell aggregation.*link-to-area/);
+  target.areaTransfer.operator = 'L2L_AVG';
+  assert.deepEqual(reconcileLinkTransfers(config).kpis[0].spatialScales.cell.areaTransfer, {});
+  target.areaTransfer.operator = 'L2A_INVAVGW';
+  assert.match(linkConfigurationIssue(config)!, /Cell aggregation.*weight/);
+  target.areaTransfer = { operator: 'L2A_CAT' };
+  assert.equal(linkConfigurationIssue(config), undefined);
+  assert.equal(kpi.displayTransfer, undefined);
+});
+
+test('area aggregation survives field repair and concurrent edits, and keeps its operator when a weight table is deleted', () => {
+  const { config, kpi } = fixture();
+  const settings = kpi.spatialScales.corridor;
+  settings.applicable = true;
+  settings.formula = settings.rightExpression = 'retained';
+  settings.areaTransfer = { operator: 'L2A_SUMW', weight: { type: 'dataField', dataSourceId: 'attributes', fieldId: 'w' } };
+  const repaired = repairConfig({ ...config, kpis: [{ ...kpi, status: 'unknown' }] }).config;
+  assert.deepEqual(repaired.kpis[0].spatialScales.corridor, settings);
+  const incoming = structuredClone(repaired);
+  incoming.kpis[0].name = 'Renamed KPI';
+  const merged = mergeConcurrentConfig(repaired, repaired, incoming);
+  assert.deepEqual(merged.kpis[0].spatialScales.corridor.areaTransfer, settings.areaTransfer);
+  const deleted = applyConfigDeletions(merged, { kpiIds: [], dataSourceIds: ['attributes'], lookupIds: [], relationIds: [] });
+  assert.deepEqual(deleted.kpis[0].spatialScales.corridor, { ...settings, areaTransfer: { operator: 'L2A_SUMW' } });
+  assert.match(linkConfigurationIssue(deleted)!, /Corridor aggregation.*weight/);
 });
 
 test('legacy Link basic units and tables migrate to TDM, including renamed scales, with OSM display still empty', () => {

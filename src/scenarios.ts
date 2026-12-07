@@ -1,4 +1,5 @@
 import type { DataSource, KpiMetric, KpiPoolConfig, KpiSourceItem } from './types.js';
+import { mapEquationWeight } from './linkTransfers.js';
 
 /** Remove only the generated v42/v43 wrapper, preserving the mathematical content. */
 export const stripLegacyScenarioColor = (latex: string): string => {
@@ -164,12 +165,11 @@ export const reconcileKpiScenarios = (config: Pick<KpiPoolConfig, 'dataSourceGro
     return replacements.get(token)!;
   }) : text;
   return { ...kpi, scenarioNames, sources,
-    ...(kpi.displayTransfer?.weight?.type === 'equation' ? {
-      displayTransfer: { ...kpi.displayTransfer, weight: {
-        type: 'equation', leftExpression: replace(kpi.displayTransfer.weight.leftExpression)
-      } }
-    } : {}),
+    ...(kpi.displayTransfer ? { displayTransfer: mapEquationWeight(kpi.displayTransfer, replace) } : {}),
     description: { ...kpi.description, formulas: kpi.description.formulas.map((group) => ({ ...group, items: group.items.map((item) => ({ ...item, formula: replace(item.formula), leftExpression: replace(item.leftExpression), rightExpression: replace(item.rightExpression), terms: item.terms.map((term) => ({ ...term, term: replace(term.term) })) })) })) },
-    spatialScales: Object.fromEntries(Object.entries(kpi.spatialScales).map(([key, scale]) => [key, { ...scale, formula: replace(scale.formula), leftExpression: replace(scale.leftExpression), rightExpression: replace(scale.rightExpression) }])) as KpiMetric['spatialScales']
+    spatialScales: Object.fromEntries(Object.entries(kpi.spatialScales).map(([key, scale]) => [key, {
+      ...scale, formula: replace(scale.formula), leftExpression: replace(scale.leftExpression), rightExpression: replace(scale.rightExpression),
+      ...(scale.areaTransfer ? { areaTransfer: mapEquationWeight(scale.areaTransfer, replace) } : {})
+    }])) as KpiMetric['spatialScales']
   };
 };

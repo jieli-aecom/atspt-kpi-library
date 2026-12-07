@@ -1,8 +1,11 @@
-import type { KpiMetric, KpiSourceItem, TransferWeight } from './types.js';
+import { supportsAreaTransfer } from './linkTransfers.js';
+import { spatialScaleKeys, type KpiMetric, type KpiSourceItem, type TransferWeight } from './types.js';
 
 type SourceSelection = {
   sources: readonly KpiSourceItem[];
   displayTransfer?: KpiMetric['displayTransfer'];
+  spatialScales?: KpiMetric['spatialScales'];
+  linkNetwork?: KpiMetric['linkNetwork'];
 };
 type FieldWeight = Extract<TransferWeight, { type: 'dataField' }>;
 export type EffectiveKpiSource = KpiSourceItem & { isTransferWeight?: true };
@@ -18,6 +21,13 @@ export function transferWeightFields(kpi: SourceSelection): FieldWeight[] {
     if (source.type === 'dataField') add(source.transfer?.weight);
   }
   add(kpi.displayTransfer?.weight);
+  const { spatialScales, linkNetwork } = kpi;
+  if (spatialScales && linkNetwork) {
+    for (const key of spatialScaleKeys) {
+      const weight = spatialScales[key]?.areaTransfer?.weight;
+      if (weight && supportsAreaTransfer({ spatialScales, linkNetwork }, key)) add(weight);
+    }
+  }
   return [...fields.values()];
 }
 

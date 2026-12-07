@@ -4,7 +4,9 @@ import JSZip from 'jszip';
 import { createBlankConfig, createBlankKpi, repairConfig } from '../src/configSchema.ts';
 import { buildKpiExcelRows, createKpiExcelWorkbook, type KpiExcelColumnKey } from '../src/excelExport.ts';
 import { effectiveKpiSources } from '../src/kpiSourceDependencies.ts';
+import { kpiCatalogChangeAffectsRow } from '../src/kpiCatalogChanges.ts';
 import { traceKpiSupport } from '../src/kpiSupport.ts';
+import { reconcileKpiScenarios } from '../src/scenarios.ts';
 import { sourceFilterEntry, sourceTableFilterKey } from '../src/sourceFilters.ts';
 import { sourceStatus } from '../src/sourceStatus.ts';
 import { buildSystematicJsonExport } from '../src/systematicJsonExport.ts';
@@ -187,4 +189,70 @@ test('Excel display conflation includes a selected equation result and leaves mi
   const sheet = await conflationSheet(config, ['displayConflation']);
   assert.equal(cellText(sheet, 'A4'), 'L2L_INVAVGW(T=OSM, S=TDM, V=Calculated KPI (Network speed), W=Equation (x_{Link}))');
   for (const address of ['A5', 'A6', 'A7']) assert.equal(cellText(sheet, address), '');
+});
+
+test('area display transfers export in scale order using the basic network and count their weights as sources', async () => {
+  const { config, kpi, dependent } = fixture();
+  const fieldWeight = weight('model', 'passengers');
+  config.dataSources[1].fields.push({ ...field('passengers', 'Unavailable'), preprocessingNeeded: true });
+  config.spatialScaleDefinitions.taz.name = 'Analysis district';
+  kpi.displayNumber = 1;
+  const lhs = 'trips_{Link}';
+  kpi.description.formulas = [{ name: 'Weights', items: [{
+    tag: '', formula: lhs + ' = n', leftExpression: lhs, rightExpression: 'n', generalExplanation: '', terms: []
+  }] }];
+  const equation = { ...kpi.spatialScales.taz, applicable: true, aggregationMethod: 'Original method', formula: 'x = old', leftExpression: 'x', rightExpression: 'old' };
+  kpi.spatialScales.taz = { ...equation, areaTransfer: { operator: 'L2A_AVGW', weight: fieldWeight } };
+  kpi.spatialScales.region = { ...equation, areaTransfer: { operator: 'L2A_INVAVGW', weight: { type: 'equation', leftExpression: lhs } } };
+  kpi.spatialScales.corridor = { ...equation };
+  kpi.spatialScales.cell = { ...equation, areaTransfer: {} };
+
+  const sheet = await conflationSheet(config, ['displayConflation']);
+  assert.deepEqual(cellText(sheet, 'A4').split('\n'), [
+    'L2L_INVAVGW(T=OSM, S=TDM, V=Calculated KPI (Network speed), W=model.travel)',
+    'L2A_AVGW(A=Analysis district, S=TDM, V=Calculated KPI (Network speed), W=model.passengers)',
+    'L2A_INVAVGW(A=Region, S=TDM, V=Calculated KPI (Network speed), W=Equation (trips_{Link}))'
+  ]);
+  const scales = JSON.parse(JSON.stringify(buildSystematicJsonExport(config, [kpi]))).KPIs[0]['Spatial Scales'];
+  assert.deepEqual(scales.taz, {
+    applicable: true, isBasicUnit: false, areaTransfer: { operator: 'L2A_AVGW', weight: fieldWeight, call: {
+      operator: 'L2A_AVGW', arguments: ['taz', 'TDM', { type: 'kpiResult', kpiId: kpi.id }, fieldWeight]
+    } }
+  });
+  assert.deepEqual(scales.corridor, equation);
+  assert.deepEqual(scales.cell, { applicable: true, isBasicUnit: false, areaTransfer: {} });
+  assert.equal(kpi.spatialScales.taz.formula, equation.formula);
+  assert.deepEqual(effectiveKpiSources(kpi).filter(source => source.type === 'dataField' && source.fieldId === 'passengers').length, 1);
+  const filter = sourceFilterEntry(config, kpi);
+  assert.equal(filter.status, 'Unavailable');
+  assert.ok(filter.flags.has('preprocessing'));
+  assert.equal(sourceStatus(config, dependent), 'Unavailable');
+  assert.deepEqual(traceKpiSupport(config, fieldWeight).map(row => row.kpiId), [kpi.id, dependent.id]);
+  const moved = moveTableField(config, 'model', 'passengers', 'other-model').config;
+  assert.deepEqual(moved.kpis[0].spatialScales.taz.areaTransfer?.weight, weight('other-model', 'passengers'));
+  assert.deepEqual(kpi.spatialScales.taz.areaTransfer.weight, fieldWeight);
+  const switched = { ...kpi, spatialScales: { ...kpi.spatialScales, taz: equation } };
+  const changed = { ...config, kpis: [switched, dependent] };
+  assert.ok(kpiCatalogChangeAffectsRow(config, changed, dependent.id));
+  assert.equal(sourceStatus(changed, dependent), 'Stand-In');
+  assert.deepEqual(traceKpiSupport(changed, fieldWeight), []);
+  assert.deepEqual(buildSystematicJsonExport(changed, [switched]).KPIs[0]['Spatial Scales'].taz, equation);
+});
+
+test('scenario renaming follows equation weights on both the OSM and area transfers', () => {
+  const { config, kpi } = fixture();
+  config.dataSources[0].category = 'Scenario Upstream';
+  const lhs = 'w(v)';
+  const equationWeight = { type: 'equation' as const, leftExpression: lhs };
+  kpi.description.formulas = [{ name: '', items: [{
+    tag: '', formula: lhs + ' = 1', leftExpression: lhs, rightExpression: '1', generalExplanation: '', terms: []
+  }] }];
+  kpi.displayTransfer.weight = equationWeight;
+  kpi.spatialScales.taz = { ...kpi.spatialScales.taz, applicable: true, areaTransfer: { operator: 'L2A_AVGW', weight: equationWeight } };
+  const scenarios = reconcileKpiScenarios(config, { ...kpi, scenarioType: 'Inter-Scenario' });
+  const renamed = reconcileKpiScenarios(config, { ...scenarios, scenarioNames: ['No build', 'Build'] });
+  const newLhs = renamed.description.formulas[0].items[0].leftExpression;
+  assert.match(newLhs, /Nobuild/);
+  assert.deepEqual(renamed.spatialScales.taz.areaTransfer?.weight, { type: 'equation', leftExpression: newLhs });
+  assert.deepEqual(renamed.displayTransfer?.weight, renamed.spatialScales.taz.areaTransfer?.weight);
 });

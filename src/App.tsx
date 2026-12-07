@@ -87,9 +87,9 @@ import { TableDiagram } from './TableDiagram';
 import { KpiSupportDialog, KpiSupportSummary } from './KpiSupportView';
 import type { SupportTarget } from './kpiSupport';
 import { canMoveTableField, moveTableField, separatedTransferWeightCount } from './tableFieldMove';
-import { DisplayTransferEditor, SourceTransferEditor } from './LinkTransferEditors';
+import { AreaTransferEditor, DisplayTransferEditor, SourceTransferEditor } from './LinkTransferEditors';
 import { effectiveKpiSources, transferWeightFields } from './kpiSourceDependencies';
-import { reconcileLinkTransfers, sourceSpatialLabel, sourceTransferIssue } from './linkTransfers';
+import { areaTransferIssue, mapEquationWeight, reconcileLinkTransfers, sourceSpatialLabel, sourceTransferIssue, supportsAreaTransfer } from './linkTransfers';
 import { linkConfigurationIssue } from './linkConfigurationIssue';
 import {
   buildKpiExcelRows,
@@ -2236,14 +2236,11 @@ function SpatialScaleBadges({
   onSemanticTarget: (target: FormulaSemanticTarget) => void;
 }) {
   const applicableScales = spatialScaleKeys.filter((scale) => kpi.spatialScales[scale].applicable);
-  const scalesWithoutFormula = applicableScales.filter((scale) => {
+  const summaryScales = applicableScales.filter((scale) => {
     const value = kpi.spatialScales[scale];
-    return value.isBasicUnit || !value.formula.trim();
+    return !value.isBasicUnit && (value.areaTransfer || value.formula.trim());
   });
-  const scalesWithFormula = applicableScales.filter((scale) => {
-    const value = kpi.spatialScales[scale];
-    return !value.isBasicUnit && value.formula.trim();
-  });
+  const badgeScales = applicableScales.filter(scale => !summaryScales.includes(scale));
 
   if (applicableScales.length === 0) {
     return <span className="muted-dash">No applicable scales</span>;
@@ -2251,9 +2248,9 @@ function SpatialScaleBadges({
 
   return (
     <div className="scale-badges">
-      {scalesWithoutFormula.length ? (
+      {badgeScales.length ? (
         <div className="scale-badge-only-list">
-          {scalesWithoutFormula.map((scale) => {
+          {badgeScales.map((scale) => {
             const value = kpi.spatialScales[scale];
             return (
               <span
@@ -2267,18 +2264,22 @@ function SpatialScaleBadges({
           })}
         </div>
       ) : null}
-      {scalesWithFormula.map((scale) => {
+      {summaryScales.map((scale) => {
         const value = kpi.spatialScales[scale];
-        const item = spatialScaleFormulaItem(config, scale, value);
+        const issue = value.areaTransfer && areaTransferIssue(config, kpi, scale);
         return (
           <div className="scale-aggregation-summary is-on" key={scale}>
             <span
               className={`scale-badge is-on ${value.isBasicUnit ? 'is-basic' : ''}`}
-              title={value.aggregationMethod || 'No aggregation explanation'}
+              title={value.areaTransfer ? `From ${kpi.linkNetwork} Link` : value.aggregationMethod || 'No aggregation explanation'}
             >
               {config.spatialScaleDefinitions[scale].name}
             </span>
-            <InteractiveFormulaPreview config={config} kpi={kpi} item={item} onSemanticTarget={onSemanticTarget} />
+            {value.areaTransfer
+              ? <span className="scale-operator-summary" title={issue ?? `From ${kpi.linkNetwork} Link`}>
+                  {issue ? <AlertTriangle size={11} aria-label={issue} /> : null}{value.areaTransfer.operator ?? 'Choose L2A operator'}
+                </span>
+              : <InteractiveFormulaPreview config={config} kpi={kpi} item={spatialScaleFormulaItem(config, scale, value)} onSemanticTarget={onSemanticTarget} />}
           </div>
         );
       })}
@@ -6878,18 +6879,13 @@ const replaceKpiSourceLatex = (
     const rightExpression = replaceExpression(scaleValue.rightExpression);
     return [scale, {
       ...scaleValue,
+      ...(scaleValue.areaTransfer ? { areaTransfer: mapEquationWeight(scaleValue.areaTransfer, replaceExpression) } : {}),
       leftExpression: '',
       rightExpression,
       formula: rightExpression
     }];
   })) as KpiMetric['spatialScales'];
-  const transfer = kpi.displayTransfer;
-  if (transfer?.weight?.type === 'equation') {
-    return { description, spatialScales, displayTransfer: { ...transfer, weight: {
-      type: 'equation', leftExpression: replaceExpression(transfer.weight.leftExpression)
-    } } };
-  }
-  return { description, spatialScales };
+  return { description, spatialScales, displayTransfer: mapEquationWeight(kpi.displayTransfer, replaceExpression) };
 };
 
 function SourceFieldQuickPicker({ config, sources, fieldOwner, onToggle, tableFilter }: {
@@ -8568,7 +8564,7 @@ const unusedKpiSourceIds = (config: KpiPoolConfig, kpi: KpiMetric): Set<string> 
   const weights = transferWeightFields(kpi);
   const formulas = [
     ...kpi.description.formulas.flatMap((group) => group.items.map((item) => item.formula)),
-    ...Object.values(kpi.spatialScales).filter((scale) => !scale.isBasicUnit).map((scale) => scale.formula)
+    ...Object.values(kpi.spatialScales).filter((scale) => !scale.isBasicUnit && !scale.areaTransfer).map((scale) => scale.formula)
   ].filter((formula) => formula.trim());
   return new Set(kpi.sources.filter((source) => {
     if (source.type === 'dataField' && weights.some((weight) => weight.dataSourceId === source.dataSourceId && weight.fieldId === source.fieldId)) return false;
@@ -9237,11 +9233,12 @@ function SpatialScaleMatrix({
   return (
     <section className="spatial-scale-formula-panel">
       <div className="spatial-scale-panel-heading">
-        <strong>Spatial scale formulae</strong>
+        <strong>Spatial scale calculations</strong>
         <span>Define how the KPI is calculated at each applicable scale.</span>
       </div>
       {spatialScaleKeys.map((scale) => {
         const scaleValue = kpi.spatialScales[scale];
+        const canTransfer = supportsAreaTransfer(kpi, scale);
         const item = spatialScaleFormulaItem(config, scale, scaleValue);
         return (
           <section className={`spatial-scale-formula-card ${scaleValue.applicable ? 'is-applicable' : ''} ${scaleValue.applicable && !scaleValue.isBasicUnit ? 'has-formula' : ''}`} key={scale}>
@@ -9271,10 +9268,18 @@ function SpatialScaleMatrix({
               </label>
               {scale === 'link' && scaleValue.applicable && scaleValue.isBasicUnit ? <LinkNetworkSelect label="Basic link network"
                 value={kpi.linkNetwork} onChange={(linkNetwork) => onChange({ linkNetwork, displayTransfer: undefined, legacyOsmTransferPending: undefined })} /> : null}
+              {canTransfer ? <div className="scale-method-switch" role="group" aria-label={`${config.spatialScaleDefinitions[scale].name} calculation method`}>
+                <button type="button" aria-pressed={!scaleValue.areaTransfer}
+                  onClick={() => { if (scaleValue.areaTransfer) updateScale(scale, { areaTransfer: undefined }); }}>Equation</button>
+                <button type="button" aria-pressed={Boolean(scaleValue.areaTransfer)}
+                  onClick={() => { if (!scaleValue.areaTransfer) updateScale(scale, { areaTransfer: {} }); }}>L2A operator</button>
+              </div> : null}
             </div>
             {scale === 'link' && scaleValue.applicable && scaleValue.isBasicUnit ? <DisplayTransferEditor config={config} kpi={kpi}
               onChange={(displayTransfer) => onChange({ displayTransfer, legacyOsmTransferPending: undefined })} /> : null}
-            {scaleValue.applicable && !scaleValue.isBasicUnit ? (
+            {canTransfer && scaleValue.areaTransfer ? (
+              <AreaTransferEditor config={config} kpi={kpi} scale={scale} onChange={(areaTransfer) => updateScale(scale, { areaTransfer })} />
+            ) : scaleValue.applicable && !scaleValue.isBasicUnit ? (
               <div className="spatial-scale-formula-body">
                 <FormulaExpressionEditor
                   config={config}
@@ -9364,14 +9369,21 @@ function ExpandedKpiEditor({
     const formulas = groups.map((group, index) => index === groupIndex ? {
       ...group, items: group.items.map((item, i) => i === itemIndex ? { ...item, ...partial } : item)
     } : group);
-    const transfer = kpi.displayTransfer;
     const oldLeft = groups[groupIndex].items[itemIndex].leftExpression.trim();
     const newLeft = partial.leftExpression?.trim();
-    const renameWeight = transfer?.weight?.type === 'equation' && transfer.weight.leftExpression === oldLeft
-      && newLeft && newLeft !== oldLeft && !formulas.some(group => group.items.some(item => item.leftExpression.trim() === oldLeft));
-    patch({ description: { ...kpi.description, formulas },
-      ...(renameWeight ? { displayTransfer: { ...transfer, weight: { type: 'equation', leftExpression: newLeft } } } : {})
-    });
+    const description = { ...kpi.description, formulas };
+    if (!newLeft || newLeft === oldLeft || formulas.some(group => group.items.some(item => item.leftExpression.trim() === oldLeft))) {
+      patch({ description });
+      return;
+    }
+    const renameOutput = (expression: string) => expression.trim() === oldLeft ? newLeft : expression;
+    const spatialScales = { ...kpi.spatialScales };
+    for (const scale of spatialScaleKeys) {
+      const value = spatialScales[scale];
+      const areaTransfer = mapEquationWeight(value.areaTransfer, renameOutput);
+      if (areaTransfer !== value.areaTransfer) spatialScales[scale] = { ...value, areaTransfer };
+    }
+    patch({ description, spatialScales, displayTransfer: mapEquationWeight(kpi.displayTransfer, renameOutput) });
   };
 
   const addFormulaGroup = (insertionIndex = kpi.description.formulas.length) => {

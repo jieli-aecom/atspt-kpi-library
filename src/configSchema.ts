@@ -6,12 +6,13 @@ import { defaultSpatialScaleDefinitions, spatialScaleDefinitionKeys, sourceTable
 import { sourceTableUnit } from './types.js';
 import { migrateParcelTerminology } from './parcelTerminology.js';
 import { normalizeScenarioNames, reconcileKpiScenarios, migrateScenarioDecoration } from './scenarios.js';
-import { isLinkNetwork, isTransferOperatorId, reconcileLinkTransfers } from './linkTransfers.js';
+import { isLinkNetwork, isTransferOperatorId, mapEquationWeight, reconcileLinkTransfers } from './linkTransfers.js';
 import { z } from 'zod';
 import { sourceStatuses, fieldStatus } from './sourceStatus.js';
 import {
   CURRENT_SCHEMA_VERSION,
   linkNetworks,
+  type AreaTransfer,
   type LinkTransfer,
   type TransferOperatorId,
   kpiStatuses,
@@ -62,15 +63,6 @@ const enumOptionSchema = z.object({
   useCase: z.string().optional()
 });
 
-const spatialScaleSchema = z.object({
-  applicable: z.boolean(),
-  isBasicUnit: z.boolean(),
-  aggregationMethod: z.string(),
-  formula: z.string(),
-  leftExpression: z.string(),
-  rightExpression: z.string()
-});
-
 const formulaTermSchema = z.object({
   term: z.string(),
   explanation: z.string()
@@ -89,20 +81,30 @@ const transferWeightSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('dataField'), dataSourceId: z.string().min(1), fieldId: z.string().min(1) }),
   z.object({ type: z.literal('equation'), leftExpression: z.string().trim().min(1) })
 ]);
-const linkTransferSchema = z.object({
-  targetNetwork: z.enum(linkNetworks),
+const areaTransferSchema = z.object({
   operator: z.custom<TransferOperatorId>(isTransferOperatorId).optional(),
   weight: transferWeightSchema.optional()
 });
+const linkTransferSchema = areaTransferSchema.extend({ targetNetwork: z.enum(linkNetworks) });
+const spatialScaleSchema = z.object({
+  applicable: z.boolean(),
+  isBasicUnit: z.boolean(),
+  aggregationMethod: z.string(),
+  formula: z.string(),
+  leftExpression: z.string(),
+  rightExpression: z.string(),
+  areaTransfer: areaTransferSchema.optional()
+});
 
-const repairLinkTransfer = (raw: unknown): LinkTransfer | undefined => {
-  if (!isRecord(raw) || !isLinkNetwork(raw.targetNetwork)) return;
+const repairTransferSelection = (raw: Record<string, unknown>): AreaTransfer => {
   const weight = transferWeightSchema.safeParse(raw.weight);
   return {
-    targetNetwork: raw.targetNetwork,
     ...(isTransferOperatorId(raw.operator) ? { operator: raw.operator } : {}),
     ...(weight.success ? { weight: weight.data } : {})
   };
+};
+const repairLinkTransfer = (raw: unknown): LinkTransfer | undefined => {
+  if (isRecord(raw) && isLinkNetwork(raw.targetNetwork)) return { targetNetwork: raw.targetNetwork, ...repairTransferSelection(raw) };
 };
 
 const kpiSourceItemSchema = z.discriminatedUnion('type', [
@@ -1828,6 +1830,7 @@ const repairSpatialScales = (rawValue: unknown, warnings: string[], kpiName: str
     repaired[scale] = {
       applicable: booleanValue(rawScale.applicable),
       isBasicUnit,
+      ...(isRecord(rawScale.areaTransfer) ? { areaTransfer: repairTransferSelection(rawScale.areaTransfer) } : {}),
       aggregationMethod: stringValue(rawScale.aggregationMethod ?? rawScale.explanation ?? rawScale.generalExplanation),
       formula: isBasicUnit ? '' : rightExpression,
       leftExpression: '',
@@ -2779,15 +2782,14 @@ export const repairConfig = (input: unknown): RepairResult => {
   const migratedInput = !Number.isFinite(inputSchemaVersion) || inputSchemaVersion < 44
     ? migrateScenarioDecoration(terminologyInput) : terminologyInput;
 
-  // A valid v58 library only needs the link migration. Retain its authored data and optional fields verbatim.
-  const linkUpgradeOnly = inputSchemaVersion === CURRENT_SCHEMA_VERSION - 1 &&
-    inputSchemaVersion === LINK_NETWORK_SCHEMA_VERSION - 1 && isRecord(migratedInput);
-  const candidate = linkUpgradeOnly ? { ...migratedInput, schemaVersion: CURRENT_SCHEMA_VERSION } : migratedInput;
+  // v58 needs typed links and v59 needs only the version change. Preserve all other authored fields.
+  const compatibleUpgrade = (inputSchemaVersion === 58 || inputSchemaVersion === 59) && isRecord(migratedInput);
+  const candidate = compatibleUpgrade ? { ...migratedInput, schemaVersion: CURRENT_SCHEMA_VERSION } : migratedInput;
   if (isCurrentKpiPoolConfig(candidate) && kpiPoolConfigSchema.safeParse(candidate).success && reconcileFieldSources(candidate) === candidate.dataSources) {
-    const migrated = linkUpgradeOnly ? migrateLinkNetworks(candidate) : candidate;
+    const migrated = inputSchemaVersion < LINK_NETWORK_SCHEMA_VERSION ? migrateLinkNetworks(candidate) : candidate;
     const kpis = migrated.kpis.map((kpi) => reconcileKpiScenarios(migrated, kpi));
     const config = kpis.every((kpi, index) => kpi === migrated.kpis[index]) ? migrated : { ...migrated, kpis };
-    return { config: reconcileLinkTransfers(config), warnings: linkUpgradeOnly ? [`Upgraded schema version ${inputSchemaVersion} to ${CURRENT_SCHEMA_VERSION}.`] : [] };
+    return { config: reconcileLinkTransfers(config), warnings: compatibleUpgrade ? [`Upgraded schema version ${inputSchemaVersion} to ${CURRENT_SCHEMA_VERSION}.`] : [] };
   }
 
   const warnings: string[] = [];
@@ -3024,12 +3026,15 @@ export const repairConfig = (input: unknown): RepairResult => {
       : Object.fromEntries(spatialScaleKeys.map((scale) => {
           const current = kpi.spatialScales[scale];
           const rightExpression = replaceMigratedLatex(current.rightExpression);
-          return [scale, { ...current, formula: rightExpression, leftExpression: '', rightExpression }];
+          return [scale, { ...current, formula: rightExpression, leftExpression: '', rightExpression,
+            ...(current.areaTransfer ? { areaTransfer: mapEquationWeight(current.areaTransfer, replaceMigratedLatex) } : {})
+          }];
         })) as KpiMetric['spatialScales'];
 
     return {
       ...kpi,
       sources: nextSources,
+      ...(kpi.displayTransfer && sourceLatexReplacements.size ? { displayTransfer: mapEquationWeight(kpi.displayTransfer, replaceMigratedLatex) } : {}),
       description,
       spatialScales,
       prerequisite: {

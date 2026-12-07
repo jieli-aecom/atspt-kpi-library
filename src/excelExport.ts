@@ -1,8 +1,8 @@
 import { relationPrincipalId, visibleRelationFields } from './tableRelations.js';
 import { fieldFlagsText, fieldFlagTone } from './fieldFlags';
-import { sourceTableUnit } from './types.js';
+import { sourceTableUnit, spatialScaleKeys } from './types.js';
 import { effectiveKpiSources } from './kpiSourceDependencies.js';
-import { displayTransferCall, sourceSpatialLabel, sourceTransferCall, type TransferCall } from './linkTransfers.js';
+import { areaTransferCall, displayTransferCall, sourceSpatialLabel, sourceTransferCall, type TransferCall } from './linkTransfers.js';
 import JSZip from 'jszip';
 import { fieldSourceRows } from './fieldSourceSummary';
 import { traceKpiSupport } from './kpiSupport';
@@ -293,7 +293,7 @@ export const markdownToExcelRichText = (markdown: string): ExcelRichTextRun[] =>
 export const markdownToExcelText = (markdown: string) =>
   markdownToExcelRichText(markdown).map((run) => run.text).join('');
 
-function formatExcelTransfer(call: TransferCall, tables: ReadonlyMap<string, DataSource>, kpi: KpiMetric): string {
+function formatExcelTransfer(call: TransferCall, tables: ReadonlyMap<string, DataSource>, kpi: KpiMetric, areaName?: string): string {
   const [target, source, value, weight] = call.arguments;
   const fieldName = (ref: { dataSourceId: string; fieldId: string }) => {
     const table = tables.get(ref.dataSourceId);
@@ -302,7 +302,7 @@ function formatExcelTransfer(call: TransferCall, tables: ReadonlyMap<string, Dat
   };
   const sourceArg = call.operator.startsWith('P2L_') ? `P=${tables.get(source)?.name || source}` : `S=${source}`;
   const valueName = value.type === 'kpiResult' ? `Calculated KPI (${kpi.name || kpi.id})` : fieldName(value);
-  const args = [`T=${target}`, sourceArg, `V=${valueName}`];
+  const args = [areaName === undefined ? `T=${target}` : `A=${areaName}`, sourceArg, `V=${valueName}`];
   if (weight) args.push(`W=${weight.type === 'equation' ? `Equation (${weight.leftExpression})` : fieldName(weight)}`);
   return `${call.operator}(${args.join(', ')})`;
 }
@@ -390,6 +390,12 @@ export const buildKpiExcelRows = (
       return [scenario + formatExcelTransfer(call, tablesById, kpi)];
     });
     const displayCall = displayTransferCall(config, kpi);
+    const displayConflations = displayCall ? [formatExcelTransfer(displayCall, tablesById, kpi)] : [];
+    for (const key of spatialScaleKeys) {
+      if (!kpi.spatialScales?.[key]?.areaTransfer) continue;
+      const call = areaTransferCall(config, kpi, key);
+      if (call) displayConflations.push(formatExcelTransfer(call, tablesById, kpi, config.spatialScaleDefinitions[key].name));
+    }
 
     return [{
       displayNumber: kpi.displayNumber,
@@ -408,7 +414,7 @@ export const buildKpiExcelRows = (
       sourceItems,
       sourceStatus: sourceStatus(config, kpi),
       sourceConflations: sourceConflations.join('\n'),
-      displayConflation: displayCall ? formatExcelTransfer(displayCall, tablesById, kpi) : '',
+      displayConflation: displayConflations.join('\n'),
       unit: kpi.unit,
       name: kpi.name,
       description: kpi.description.overview,

@@ -12,7 +12,7 @@ KPI Excel exports include **Source** followed by **Source Status**, with the agg
 
 The Source Tables library toolbar provides **View diagram**, **Export Excel**, and **Export JSON**. Both exports use the current in-memory schema, including unsaved edits. Add tables within categories. The diagram retains its SVG and PNG exports.
 
-Link tables carry a `LinkNetwork` in table-schema JSON and a named link network in the Excel sheet metadata. Fields used to weight a source transfer or an OSM display transfer count toward source readiness, filtering, supported KPIs, and the KPI Excel source list. Equation weights refer to formula results within the KPI.
+Link tables carry a `LinkNetwork` in table-schema JSON and a named link network in the Excel sheet metadata. Fields used to weight source, OSM, or area transfers count toward source readiness, filtering, supported KPIs, and the KPI Excel source list. Equation weights refer to formula results within the KPI. The optional **Display Conflation** column lists the OSM transfer followed by each configured area transfer in spatial-scale order.
 
 ## JSON format
 

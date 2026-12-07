@@ -6955,6 +6955,39 @@ h1 {
   font-size: 12px;
 }
 
+.scale-method-switch {
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid #c6d3d9;
+  border-radius: 5px;
+  background: #f1f5f6;
+}
+
+.scale-method-switch button {
+  padding: 3px 7px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: #526770;
+  font-size: 11px;
+}
+
+.scale-method-switch button[aria-pressed="true"] {
+  background: #fff;
+  color: #234b5c;
+  box-shadow: 0 1px 3px #324e602b;
+  font-weight: 600;
+}
+
+.scale-operator-summary {
+  display: inline-flex;
+  gap: 3px;
+  align-items: center;
+  color: #315f70;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
 .spatial-scale-check {
   display: inline-flex;
   align-items: center;

@@ -281,6 +281,8 @@ test('unused sources include aggregation usage, exclude prose, and update when f
     spatialScales: { city: { isBasicUnit: false, formula: 'x + 1' } }
   };
   assert.equal(unusedKpiSourceIds(config, kpi).size, 0);
+  const withAreaOperator = { ...kpi, spatialScales: { city: { ...kpi.spatialScales.city, areaTransfer: { operator: 'L2A_SUM' } } } };
+  assert.deepEqual([...unusedKpiSourceIds(config, withAreaOperator)], ['custom']);
   kpi.spatialScales.city.formula = '';
   assert.deepEqual([...unusedKpiSourceIds(config, kpi)], ['custom']);
 });

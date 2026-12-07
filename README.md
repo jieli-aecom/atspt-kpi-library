@@ -128,7 +128,7 @@ When introducing a future schema:
 
 ## Config shape
 
-- `schemaVersion`: currently `59`
+- `schemaVersion`: currently `60`
 - `title`: library title
 - `updatedAt`: ISO timestamp written by the server or during HTML export
 - `enums`: prerequisite module, user group, previous application, federal requirement, performance area, and group-owned domain definitions
@@ -146,6 +146,8 @@ See [`src/types.ts`](src/types.ts) for the complete current model.
 
 In **KPI sources**, choose **Conflate source** on a Link or Point field to select a target network and an operator. Weighted operators also use a field from the same table. In **Spatial Scales**, choose the network for a basic Link KPI. A new non-OSM Link KPI needs an OSM display operator before saving. Its weight can come from a table on the base network or from the left-hand side of a KPI equation. Table fields used for either weight appear among the KPI’s sources.
 
+Schema 60 also lets a Link-based KPI use an **L2A operator** for each applicable non-basic scale. The target is the selected scale. The operator uses the calculated KPI value on its base network, including when that network is OSM. A weighted operator takes a field from the base network or a named output from a KPI equation. Switch back to **Equation** to restore the scale’s saved formula.
+
 ## Excel export
 
 **Export as Excel** downloads the current filtered KPI view as an `.xlsx` workbook. The worksheet contains one row
@@ -153,6 +155,6 @@ per user-group/use-case assignment with the KPI name, overview description, note
 the performance areas scoped to that use case. Common Markdown decorations in a note are converted to readable plain
 text. User-group, use-case, performance-area, and note-presence filters also narrow the exported rows.
 
-In **Export Excel**, select **Source Conflations** to list each cited field’s transfer, one call per line. Select **Display Conflation** to include the transfer of the calculated KPI to OSM. Each call identifies its target, source, value, and any weight. Both columns start unchecked and have blank cells where no transfer is configured.
+In **Export Excel**, select **Source Conflations** to list each cited field’s transfer, one call per line. **Display Conflation** lists the OSM display transfer followed by each configured link-to-area call. Each call identifies its target, source, value, and any weight. Both columns start unchecked and have blank cells where no transfer is configured.
 
 Scenario tags, scenario-dependent sources, and schema 45 migration behavior are documented in [docs/SCENARIOS.md](docs/SCENARIOS.md).

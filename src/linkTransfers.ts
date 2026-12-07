@@ -1,7 +1,18 @@
 import {
-  linkNetworks, sourceTableUnit, type DataSource, type KpiDataFieldSource, type KpiMetric,
+  linkNetworks, sourceTableUnit, spatialScaleKeys, type AreaTransfer, type SpatialScaleKey, type DataSource, type KpiDataFieldSource, type KpiMetric,
   type KpiPoolConfig, type LinkNetwork, type LinkTransfer, type TransferOperatorId, type TransferWeight
 } from './types.js';
+
+/** Keep transfer weights attached to named equation outputs when the author renames them. */
+export function mapEquationWeight<T extends { weight?: TransferWeight } | undefined>(
+  transfer: T, replace: (expression: string) => string
+): T {
+  if (transfer?.weight?.type !== 'equation') return transfer;
+  const leftExpression = replace(transfer.weight.leftExpression);
+  return leftExpression === transfer.weight.leftExpression ? transfer : {
+    ...transfer, weight: { type: 'equation', leftExpression }
+  };
+}
 
 export const transferGroups = {
   P2L: 'Point to link',
@@ -77,7 +88,7 @@ export const sourceSpatialLabel = (config: ScaleConfig, table?: DataSource, tran
 export const sourceTransferIssue = (config: KpiPoolConfig, source: KpiDataFieldSource): string | undefined =>
   source.transfer && citationTransferIssue(config, config.dataSources.find(table => table.id === source.dataSourceId), source.transfer);
 
-const displayWeightExists = (config: KpiPoolConfig, kpi: KpiMetric, weight?: TransferWeight): boolean => {
+const resultWeightExists = (config: KpiPoolConfig, kpi: KpiMetric, weight?: TransferWeight): boolean => {
   if (weight?.type === 'equation') return !!weight.leftExpression.trim() &&
     kpi.description.formulas.some(group => group.items.some(item => item.leftExpression.trim() === weight.leftExpression.trim()));
   if (weight?.type !== 'dataField') return false;
@@ -91,7 +102,22 @@ export const displayTransferIssue = (config: KpiPoolConfig, kpi: KpiMetric): str
   const transfer = kpi.displayTransfer;
   const operator = transfer?.operator && operatorById.get(transfer.operator);
   if (transfer?.targetNetwork !== 'OSM' || !operator || operator.group !== 'L2L') return 'Choose a link-to-link operator for OSM display.';
-  if (operator.requiresWeight && !displayWeightExists(config, kpi, transfer.weight)) return `Choose a weight from a ${kpi.linkNetwork} link table or a KPI equation.`;
+  if (operator.requiresWeight && !resultWeightExists(config, kpi, transfer.weight)) return `Choose a weight from a ${kpi.linkNetwork} link table or a KPI equation.`;
+};
+
+export const supportsAreaTransfer = (kpi: Pick<KpiMetric, 'spatialScales' | 'linkNetwork'>, scale: SpatialScaleKey): boolean => {
+  const target = kpi.spatialScales[scale];
+  const link = kpi.spatialScales.link;
+  return scale !== 'link' && target.applicable && !target.isBasicUnit && link.applicable && link.isBasicUnit && !!kpi.linkNetwork;
+};
+
+export const areaTransferIssue = (config: KpiPoolConfig, kpi: KpiMetric, scale: SpatialScaleKey): string | undefined => {
+  const transfer = kpi.spatialScales[scale].areaTransfer;
+  if (!transfer) return;
+  if (!supportsAreaTransfer(kpi, scale)) return 'Choose an applicable area scale and a basic link network.';
+  const operator = transfer.operator && operatorById.get(transfer.operator);
+  if (!operator || operator.group !== 'L2A') return 'Choose a link-to-area operator.';
+  if (operator.requiresWeight && !resultWeightExists(config, kpi, transfer.weight)) return `Choose a weight from a ${kpi.linkNetwork} link table or a KPI equation.`;
 };
 
 type TransferValue = Extract<TransferWeight, { type: 'dataField' }> | { type: 'kpiResult'; kpiId: string };
@@ -134,13 +160,26 @@ export const displayTransferCall = (config: KpiPoolConfig, kpi: KpiMetric): Tran
   return createTransferCall(kpi.displayTransfer.operator, 'OSM', kpi.linkNetwork, { type: 'kpiResult', kpiId: kpi.id }, kpi.displayTransfer.weight);
 };
 
+export const areaTransferCall = (config: KpiPoolConfig, kpi: KpiMetric, scale: SpatialScaleKey): TransferCall | undefined => {
+  const transfer = kpi.spatialScales[scale].areaTransfer;
+  if (!kpi.linkNetwork || !transfer?.operator || areaTransferIssue(config, kpi, scale)) return;
+  return createTransferCall(transfer.operator, scale, kpi.linkNetwork, { type: 'kpiResult', kpiId: kpi.id }, transfer.weight);
+};
+
 /** Keep a selected target or operator when a weight is removed, so the author can replace it. */
-const reconcileTransfer = (transfer: LinkTransfer, group: TransferGroup, validWeight: boolean): LinkTransfer => {
+const reconcileTransfer = <T extends AreaTransfer>(transfer: T, group: TransferGroup, validWeight: boolean): T => {
   const operator = transfer.operator && operatorById.get(transfer.operator);
-  if (operator?.group !== group) return transfer.operator || transfer.weight ? { targetNetwork: transfer.targetNetwork } : transfer;
+  if (operator?.group !== group) {
+    if (!transfer.operator && !transfer.weight) return transfer;
+    const next = { ...transfer };
+    delete next.operator;
+    delete next.weight;
+    return next;
+  }
   if (transfer.weight && (!operator.requiresWeight || !validWeight)) {
-    const { weight, ...withoutWeight } = transfer;
-    return withoutWeight;
+    const next = { ...transfer };
+    delete next.weight;
+    return next;
   }
   return transfer;
 };
@@ -166,13 +205,26 @@ export const reconcileLinkTransfers = (config: KpiPoolConfig): KpiPoolConfig => 
         const { displayTransfer, ...rest } = next;
         next = rest;
       } else {
-        const updated = reconcileTransfer(display, 'L2L', displayWeightExists(config, kpi, display.weight));
+        const updated = reconcileTransfer(display, 'L2L', resultWeightExists(config, kpi, display.weight));
         if (updated !== display) next = { ...next, displayTransfer: updated };
       }
     }
     if (next.legacyOsmTransferPending && (!basic || next.linkNetwork !== 'TDM' || display)) {
       const { legacyOsmTransferPending, ...rest } = next;
       next = rest;
+    }
+    for (const scale of spatialScaleKeys) {
+      const settings = next.spatialScales[scale];
+      const transfer = settings.areaTransfer;
+      if (!transfer) continue;
+      const updated = supportsAreaTransfer(next, scale)
+        ? reconcileTransfer(transfer, 'L2A', resultWeightExists(config, next, transfer.weight))
+        : undefined;
+      if (updated === transfer) continue;
+      const { areaTransfer, ...preserved } = settings;
+      next = { ...next, spatialScales: {
+        ...next.spatialScales, [scale]: updated ? { ...preserved, areaTransfer: updated } : preserved
+      } };
     }
     const sources = kpi.sources.map(source => {
       if (source.type !== 'dataField' || !source.transfer) return source;

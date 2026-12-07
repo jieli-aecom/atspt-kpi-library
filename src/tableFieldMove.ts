@@ -1,5 +1,4 @@
-import { sourceTableUnit } from './types.js';
-import type { KpiPoolConfig, KpiSourceItem } from './types.js';
+import { sourceTableUnit, spatialScaleKeys, type KpiPoolConfig, type KpiSourceItem, type TransferWeight } from './types.js';
 
 export type TableFieldMoveResult = {
   config: KpiPoolConfig;
@@ -102,14 +101,27 @@ export const moveTableField = (
     return nextWeight === weight ? next : { ...next, transfer: { ...transfer, weight: nextWeight } };
   };
 
+  const moveResultWeight = <T extends { weight?: TransferWeight }>(transfer: T | undefined): T | undefined => {
+    const weight = transfer?.weight;
+    return transfer && weight?.type === 'dataField' && isMoved(weight)
+      ? { ...transfer, weight: { ...weight, dataSourceId: target.id } } : transfer;
+  };
   const kpis = config.kpis.map((kpi) => {
     const sources = kpi.sources.map(moveSource);
-    const display = kpi.displayTransfer;
-    const weight = display?.weight;
-    const displayTransfer = display && weight?.type === 'dataField' && isMoved(weight)
-      ? { ...display, weight: { ...weight, dataSourceId: target.id } } : display;
-    if (displayTransfer === display && sources.every((item, index) => item === kpi.sources[index])) return kpi;
-    return { ...kpi, sources, ...(displayTransfer ? { displayTransfer } : {}) };
+    const displayTransfer = moveResultWeight(kpi.displayTransfer);
+    let spatialScales = kpi.spatialScales;
+    for (const key of spatialScaleKeys) {
+      const scale = kpi.spatialScales?.[key];
+      if (!scale?.areaTransfer) continue;
+      const areaTransfer = moveResultWeight(scale.areaTransfer);
+      if (areaTransfer !== scale.areaTransfer) {
+        if (spatialScales === kpi.spatialScales) spatialScales = { ...spatialScales };
+        spatialScales[key] = { ...scale, areaTransfer };
+      }
+    }
+    if (spatialScales === kpi.spatialScales && displayTransfer === kpi.displayTransfer &&
+      sources.every((item, index) => item === kpi.sources[index])) return kpi;
+    return { ...kpi, sources, spatialScales, ...(displayTransfer ? { displayTransfer } : {}) };
   });
 
   return { config: { ...config, dataSources, kpis }, moved: true };

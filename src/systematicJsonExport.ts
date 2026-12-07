@@ -5,7 +5,7 @@ import {
   type KpiPoolConfig
 } from './types';
 import { effectiveKpiSources } from './kpiSourceDependencies.js';
-import { displayTransferCall, sourceTransferCall, transferGroups, transferOperators } from './linkTransfers.js';
+import { areaTransferCall, displayTransferCall, sourceTransferCall, supportsAreaTransfer, transferGroups, transferOperators } from './linkTransfers.js';
 
 const unique = (values: string[]) => [...new Set(values)];
 
@@ -54,7 +54,16 @@ export const buildSystematicJsonExport = (config: KpiPoolConfig, kpis: readonly 
         Comment: kpi.description.formulaComment,
         Groups: kpi.description.formulas
       },
-      'Spatial Scales': kpi.spatialScales,
+      'Spatial Scales': Object.fromEntries(spatialScaleKeys.map(key => {
+        const scale = kpi.spatialScales[key];
+        if (!scale.areaTransfer) return [key, scale];
+        const { areaTransfer, ...equation } = scale;
+        if (!supportsAreaTransfer(kpi, key)) return [key, equation];
+        return [key, {
+          applicable: scale.applicable, isBasicUnit: scale.isBasicUnit,
+          areaTransfer: { ...areaTransfer, call: areaTransferCall(config, kpi, key) }
+        }];
+      })),
       'Performance Areas': unique([
         ...kpi.performanceArea,
         ...kpi.performanceAreasByUseCase.flatMap((assignment) => assignment.performanceAreas)
