@@ -1,4 +1,5 @@
 import { alignGlobalDefinitions } from './globalDefinitions.js';
+import { reconcileLinkTransfers } from './linkTransfers.js';
 import { reconcileKpiNumbers } from './kpiNumbers.js';
 import { spatialScaleDefinitionKeys } from './types.js';
 import { CURRENT_SCHEMA_VERSION, enumCategoryKeys, type DataLibraryGroup, type KpiPoolConfig } from './types.js';
@@ -88,7 +89,7 @@ export const mergeConcurrentConfig = (
   current = alignGlobalDefinitions(current, definitions, logic);
   base = alignGlobalDefinitions(base, definitions, logic);
   incoming = alignGlobalDefinitions(incoming, definitions, logic);
-  return {
+  return reconcileLinkTransfers({
     ...current,
     schemaVersion: CURRENT_SCHEMA_VERSION,
     title: incoming.title !== base.title ? incoming.title : current.title,
@@ -112,7 +113,7 @@ export const mergeConcurrentConfig = (
     variables: mergeConcurrentCollection(current.variables, base.variables, incoming.variables),
     variableGroups: mergeConcurrentCollection(current.variableGroups, base.variableGroups, incoming.variableGroups),
     kpis: reconcileKpiNumbers(mergeConcurrentCollection(current.kpis, base.kpis, incoming.kpis))
-  };
+  });
 };
 
 const mergeImportedLibraryGroups = <T extends { id: string }>(
@@ -261,7 +262,7 @@ export const mergeImportedConfig = (current: KpiPoolConfig, incoming: KpiPoolCon
     enumCategoryKeys.every((category) => current.enums[category].length === 0);
 
   return {
-    config: {
+    config: reconcileLinkTransfers({
       ...current,
       schemaVersion: CURRENT_SCHEMA_VERSION,
       spatialScaleDefinitions: empty ? incomingOriginal.spatialScaleDefinitions : current.spatialScaleDefinitions,
@@ -304,7 +305,7 @@ export const mergeImportedConfig = (current: KpiPoolConfig, incoming: KpiPoolCon
         addedVariables
       ),
       kpis: reconcileKpiNumbers([...mergedCurrentKpis, ...addedKpis])
-    },
+    }),
     importedKpiIds,
     addedKpis: addedKpis.length,
     updatedKpis,
@@ -360,7 +361,7 @@ export const applyConfigDeletions = (config: KpiPoolConfig, deletions: ConfigDel
   const removedGeneratedFieldKeys = new Set(config.dataSources.flatMap((source) => source.fields
     .filter((field) => field.generatedRelationId && deletedRelationIds.has(field.generatedRelationId))
     .map((field) => `${source.id}\u0000${field.id}`)));
-  return {
+  return reconcileLinkTransfers({
     ...config,
     dataSources: config.dataSources
       .filter((source) => !deletedDataSourceIds.has(source.id))
@@ -400,5 +401,5 @@ export const applyConfigDeletions = (config: KpiPoolConfig, deletions: ConfigDel
           kpis: kpi.prerequisite.kpis.filter((id) => !deletedKpiIds.has(id))
         }
       }))
-  };
+  });
 };

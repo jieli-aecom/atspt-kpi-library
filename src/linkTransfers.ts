@@ -1,0 +1,192 @@
+import {
+  linkNetworks, sourceTableUnit, type DataSource, type KpiDataFieldSource, type KpiMetric,
+  type KpiPoolConfig, type LinkNetwork, type LinkTransfer, type TransferOperatorId, type TransferWeight
+} from './types.js';
+
+export const transferGroups = {
+  P2L: 'Point to link',
+  L2L: 'Link to link',
+  L2A: 'Link to area'
+} as const;
+export type TransferGroup = keyof typeof transferGroups;
+type Parameter = 'T' | 'P' | 'S' | 'A' | 'V' | 'W';
+
+export type TransferOperator = {
+  id: TransferOperatorId;
+  group: TransferGroup;
+  label: string;
+  requiresWeight: boolean;
+  parameters: Parameter[];
+};
+
+const statistics = {
+  SUM: 'Sum',
+  AVG: 'Average',
+  INVAVG: 'Inverse average',
+  MIN: 'Minimum',
+  MAX: 'Maximum',
+  CAT: 'Dominant category',
+  SUMW: 'Weighted sum',
+  AVGW: 'Weighted average',
+  INVAVGW: 'Weighted inverse average',
+  CATW: 'Weighted dominant category'
+} as const;
+
+/** Parameter order follows the transfer API: target, source, value and optional weight. */
+export const transferOperators: TransferOperator[] = (Object.keys(transferGroups) as TransferGroup[]).flatMap((group) =>
+  (Object.entries(statistics) as [keyof typeof statistics, string][]).flatMap(([statistic, label]) => {
+    if (group === 'P2L' && (statistic === 'INVAVG' || statistic === 'INVAVGW')) return [];
+    const requiresWeight = statistic.endsWith('W');
+    const parameters: Parameter[] = [group === 'L2A' ? 'A' : 'T', group === 'P2L' ? 'P' : 'S', 'V'];
+    if (requiresWeight) parameters.push('W');
+    return [{ id: `${group}_${statistic}` as TransferOperatorId, group, label, requiresWeight, parameters }];
+  })
+);
+const operatorById = new Map(transferOperators.map(operator => [operator.id, operator]));
+export const isLinkNetwork = (value: unknown): value is LinkNetwork => linkNetworks.some(network => network === value);
+export const isTransferOperatorId = (value: unknown): value is TransferOperatorId => operatorById.has(value as TransferOperatorId);
+
+type ScaleConfig = Pick<KpiPoolConfig, 'spatialScaleDefinitions'>;
+export const sourceTransferGroup = (config: ScaleConfig, table?: DataSource): 'L2L' | 'P2L' | undefined => {
+  if (table?.spatialUnit === config.spatialScaleDefinitions.link.name) return 'L2L';
+  if (table?.spatialUnit === 'Point') return 'P2L';
+  return undefined;
+};
+
+const fieldExists = (table: DataSource | undefined, weight: TransferWeight | undefined) =>
+  weight?.type === 'dataField' && table?.id === weight.dataSourceId && !!table?.fields.some(field => field.id === weight.fieldId);
+
+const citationTransferIssue = (config: ScaleConfig, table: DataSource | undefined, transfer: LinkTransfer): string | undefined => {
+  const group = sourceTransferGroup(config, table);
+  if (!group) return 'Choose a point or link source.';
+  if (group === 'L2L' && !table?.linkNetwork) return 'Choose a link network for the source table.';
+  if (group === 'L2L' && transfer.targetNetwork === table?.linkNetwork) return 'Choose a different target network.';
+  const operator = transfer.operator && operatorById.get(transfer.operator);
+  if (!operator || operator.group !== group) return `Choose a ${group} transfer operator.`;
+  if (operator.requiresWeight && !fieldExists(table, transfer.weight)) return 'Choose a weight field from the source table.';
+};
+
+export const sourceSpatialLabel = (config: ScaleConfig, table?: DataSource, transfer?: LinkTransfer): string => {
+  const unit = sourceTableUnit(table);
+  const label = sourceTransferGroup(config, table) === 'L2L' && table?.linkNetwork ? `${table.linkNetwork} ${unit}` : unit;
+  return transfer && !citationTransferIssue(config, table, transfer)
+    ? `${label} conflated to ${transfer.targetNetwork} ${config.spatialScaleDefinitions.link.name}`
+    : label;
+};
+
+export const sourceTransferIssue = (config: KpiPoolConfig, source: KpiDataFieldSource): string | undefined =>
+  source.transfer && citationTransferIssue(config, config.dataSources.find(table => table.id === source.dataSourceId), source.transfer);
+
+const displayWeightExists = (config: KpiPoolConfig, kpi: KpiMetric, weight?: TransferWeight): boolean => {
+  if (weight?.type === 'equation') return !!weight.leftExpression.trim() &&
+    kpi.description.formulas.some(group => group.items.some(item => item.leftExpression.trim() === weight.leftExpression.trim()));
+  if (weight?.type !== 'dataField') return false;
+  const table = config.dataSources.find(table => table.id === weight.dataSourceId);
+  return sourceTransferGroup(config, table) === 'L2L' && table?.linkNetwork === kpi.linkNetwork && fieldExists(table, weight);
+};
+
+export const displayTransferIssue = (config: KpiPoolConfig, kpi: KpiMetric): string | undefined => {
+  if (!kpi.spatialScales.link.applicable || !kpi.spatialScales.link.isBasicUnit || kpi.linkNetwork === 'OSM') return;
+  if (!kpi.linkNetwork) return 'Choose the basic link network.';
+  const transfer = kpi.displayTransfer;
+  const operator = transfer?.operator && operatorById.get(transfer.operator);
+  if (transfer?.targetNetwork !== 'OSM' || !operator || operator.group !== 'L2L') return 'Choose a link-to-link operator for OSM display.';
+  if (operator.requiresWeight && !displayWeightExists(config, kpi, transfer.weight)) return `Choose a weight from a ${kpi.linkNetwork} link table or a KPI equation.`;
+};
+
+type TransferValue = Extract<TransferWeight, { type: 'dataField' }> | { type: 'kpiResult'; kpiId: string };
+export type TransferCall = {
+  operator: TransferOperatorId;
+  arguments: [targetLayerId: string, sourceLayerId: string, value: TransferValue, weight?: TransferWeight];
+};
+
+/** Bind a catalog endpoint, including L2A endpoints whose target is an area layer. */
+export const createTransferCall = (
+  operatorId: TransferOperatorId,
+  targetLayerId: string,
+  sourceLayerId: string,
+  value: TransferValue,
+  weight?: TransferWeight
+): TransferCall | undefined => {
+  const operator = operatorById.get(operatorId);
+  if (!operator || !targetLayerId.trim() || !sourceLayerId.trim()) return;
+  const args: TransferCall['arguments'] = [targetLayerId, sourceLayerId, value];
+  if (operator.requiresWeight) {
+    if (!weight) return;
+    args.push(weight);
+  }
+  return { operator: operator.id, arguments: args };
+};
+
+export const sourceTransferCall = (config: KpiPoolConfig, source: KpiDataFieldSource): TransferCall | undefined => {
+  const table = config.dataSources.find(table => table.id === source.dataSourceId);
+  if (!source.transfer?.operator || !table || !table.fields.some(field => field.id === source.fieldId) ||
+    citationTransferIssue(config, table, source.transfer)) return;
+  const sourceLayerId = sourceTransferGroup(config, table) === 'P2L' ? table.id : table.linkNetwork;
+  if (sourceLayerId) return createTransferCall(source.transfer.operator, source.transfer.targetNetwork, sourceLayerId, {
+    type: 'dataField', dataSourceId: table.id, fieldId: source.fieldId
+  }, source.transfer.weight);
+};
+
+export const displayTransferCall = (config: KpiPoolConfig, kpi: KpiMetric): TransferCall | undefined => {
+  if (!kpi.displayTransfer?.operator || !kpi.spatialScales.link.applicable || !kpi.spatialScales.link.isBasicUnit ||
+    !kpi.linkNetwork || kpi.linkNetwork === 'OSM' || displayTransferIssue(config, kpi)) return;
+  return createTransferCall(kpi.displayTransfer.operator, 'OSM', kpi.linkNetwork, { type: 'kpiResult', kpiId: kpi.id }, kpi.displayTransfer.weight);
+};
+
+/** Keep a selected target or operator when a weight is removed, so the author can replace it. */
+const reconcileTransfer = (transfer: LinkTransfer, group: TransferGroup, validWeight: boolean): LinkTransfer => {
+  const operator = transfer.operator && operatorById.get(transfer.operator);
+  if (operator?.group !== group) return transfer.operator || transfer.weight ? { targetNetwork: transfer.targetNetwork } : transfer;
+  if (transfer.weight && (!operator.requiresWeight || !validWeight)) {
+    const { weight, ...withoutWeight } = transfer;
+    return withoutWeight;
+  }
+  return transfer;
+};
+
+/** Imports, library edits, and merges may change the layers or fields a transfer references. */
+export const reconcileLinkTransfers = (config: KpiPoolConfig): KpiPoolConfig => {
+  const tables = new Map(config.dataSources.map(table => [table.id, table]));
+  const dataSources = config.dataSources.map(table => {
+    if (table.linkNetwork === undefined || sourceTransferGroup(config, table) === 'L2L') return table;
+    const { linkNetwork, ...withoutNetwork } = table;
+    return withoutNetwork;
+  });
+  const kpis = config.kpis.map(kpi => {
+    let next = kpi;
+    const basic = kpi.spatialScales.link.applicable && kpi.spatialScales.link.isBasicUnit;
+    if (!basic && next.linkNetwork !== undefined) {
+      const { linkNetwork, ...rest } = next;
+      next = rest;
+    }
+    const display = kpi.displayTransfer;
+    if (display) {
+      if (!basic || !kpi.linkNetwork || kpi.linkNetwork === 'OSM' || display.targetNetwork !== 'OSM') {
+        const { displayTransfer, ...rest } = next;
+        next = rest;
+      } else {
+        const updated = reconcileTransfer(display, 'L2L', displayWeightExists(config, kpi, display.weight));
+        if (updated !== display) next = { ...next, displayTransfer: updated };
+      }
+    }
+    if (next.legacyOsmTransferPending && (!basic || next.linkNetwork !== 'TDM' || display)) {
+      const { legacyOsmTransferPending, ...rest } = next;
+      next = rest;
+    }
+    const sources = kpi.sources.map(source => {
+      if (source.type !== 'dataField' || !source.transfer) return source;
+      const table = tables.get(source.dataSourceId);
+      const group = sourceTransferGroup(config, table);
+      if (!group || (group === 'L2L' && (!table?.linkNetwork || table.linkNetwork === source.transfer.targetNetwork))) {
+        const { transfer, ...rest } = source;
+        return rest;
+      }
+      const updated = reconcileTransfer(source.transfer, group, fieldExists(table, source.transfer.weight));
+      return updated === source.transfer ? source : { ...source, transfer: updated };
+    });
+    return sources.every((source, index) => source === kpi.sources[index]) ? next : { ...next, sources };
+  });
+  return kpis.every((kpi, index) => kpi === config.kpis[index]) && dataSources.every((table, index) => table === config.dataSources[index])
+    ? config : { ...config, kpis, dataSources };
+};

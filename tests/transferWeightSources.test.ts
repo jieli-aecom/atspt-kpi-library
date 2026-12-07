@@ -1,0 +1,190 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import JSZip from 'jszip';
+import { createBlankConfig, createBlankKpi, repairConfig } from '../src/configSchema.ts';
+import { buildKpiExcelRows, createKpiExcelWorkbook, type KpiExcelColumnKey } from '../src/excelExport.ts';
+import { effectiveKpiSources } from '../src/kpiSourceDependencies.ts';
+import { traceKpiSupport } from '../src/kpiSupport.ts';
+import { sourceFilterEntry, sourceTableFilterKey } from '../src/sourceFilters.ts';
+import { sourceStatus } from '../src/sourceStatus.ts';
+import { buildSystematicJsonExport } from '../src/systematicJsonExport.ts';
+import { buildTableSchemaJsonExport } from '../src/tableSchemaJsonExport.ts';
+import { moveTableField, separatedTransferWeightCount } from '../src/tableFieldMove.ts';
+import type { DataSourceField, KpiDataFieldSource, KpiPoolConfig, LinkNetwork, TransferWeight } from '../src/types.ts';
+
+const weight = (dataSourceId: string, fieldId: string) => ({ type: 'dataField', dataSourceId, fieldId } as const);
+const field = (id: string, status: DataSourceField['status'] = 'Ready'): DataSourceField => ({
+  id, name: id, status, dataType: 'number', valueUnit: '', options: [], meaning: '', details: '', preferredLatex: '', preprocessingNeeded: false
+});
+const table = (id: string, linkNetwork: LinkNetwork, fields: DataSourceField[]) => ({
+  id, name: id, spatialUnit: 'Link', linkNetwork, fields, fieldGroups: []
+});
+
+function fixture() {
+  const config = createBlankConfig();
+  config.dataSources = [
+    table('observations', 'TMC', [field('speed'), field('count', 'Partial')]),
+    table('model', 'TDM', [{ ...field('travel', 'Stand-In'), derived: true }]),
+    table('other-model', 'TDM', []),
+    table('other-observations', 'TMC', [])
+  ];
+  const source: KpiDataFieldSource = {
+    ...weight('observations', 'speed'), id: 'speed-citation', latex: 'v',
+    transfer: { targetNetwork: 'TDM', operator: 'L2L_INVAVGW', weight: weight('observations', 'count') }
+  };
+  const kpi = {
+    ...createBlankKpi(), id: 'speed', name: 'Network speed', linkNetwork: 'TDM' as const, sources: [source],
+    displayTransfer: { targetNetwork: 'OSM' as const, operator: 'L2L_INVAVGW' as const, weight: weight('model', 'travel') as TransferWeight }
+  };
+  kpi.spatialScales.link = { ...kpi.spatialScales.link, applicable: true, isBasicUnit: true };
+  const dependent = { ...createBlankKpi(), id: 'downstream', sources: [{ type: 'kpi' as const, id: 'k', kpiId: kpi.id, latex: 's' }] };
+  config.kpis = [kpi, dependent];
+  return { config, kpi, dependent };
+}
+
+test('both transfer weights count as table sources in readiness, support, filters and exports', () => {
+  const { config, kpi, dependent } = fixture();
+  assert.deepEqual(effectiveKpiSources(kpi).map((item) => [item.type === 'dataField' && item.fieldId, !!item.isTransferWeight]),
+    [['speed', false], ['count', true], ['travel', true]]);
+  assert.equal(kpi.sources.length, 1);
+  assert.equal(sourceStatus(config, dependent), 'Stand-In');
+  const filter = sourceFilterEntry(config, kpi);
+  assert.equal(filter.status, 'Stand-In');
+  assert.ok(filter.keys.has(sourceTableFilterKey('model')));
+  assert.ok(filter.flags.has('derived'));
+  for (const target of [weight('model', 'travel'), weight('observations', 'count')]) {
+    assert.deepEqual(traceKpiSupport(config, target).map(({ kpiId, direct }) => [kpiId, !!direct]), [['speed', true], ['downstream', false]]);
+  }
+  const [excel] = buildKpiExcelRows(config, [kpi], { userGroups: [], useCases: [], performanceAreas: [] });
+  assert.equal(excel.sourceStatus, 'Stand-In');
+  assert.deepEqual(excel.sourceItems?.map((item) => item.status), ['Ready', 'Partial', 'Stand-In']);
+  assert.match(excel.source!, /TMC Link conflated to TDM Link/);
+  assert.match(excel.source!, /travel.*transfer weight/);
+  const report = buildSystematicJsonExport(config, [kpi]);
+  assert.equal(report.KPIs[0].Source.length, 3);
+  assert.deepEqual(report.KPIs[0].DisplayTransfer?.call, {
+    operator: 'L2L_INVAVGW', arguments: ['OSM', 'TDM', { type: 'kpiResult', kpiId: kpi.id }, weight('model', 'travel')]
+  });
+  const exportedSource = report.KPIs[0].Source[0];
+  assert.equal(exportedSource.type, 'dataField');
+  assert.deepEqual(exportedSource.transfer?.call, {
+    operator: 'L2L_INVAVGW', arguments: ['TDM', 'TMC', weight('observations', 'speed'), weight('observations', 'count')]
+  });
+  assert.equal(report.KPIs[0].LinkNetwork, 'TDM');
+  assert.equal(buildTableSchemaJsonExport(config).PreprocessedConstants.observations.LinkNetwork, 'TMC');
+});
+
+test('the reporting export binds point layers and equation weights and preserves unfinished transfer selections', () => {
+  const { config, kpi } = fixture();
+  config.dataSources[0].spatialUnit = 'Point';
+  delete config.dataSources[0].linkNetwork;
+  const lhs = 'w_{Link}';
+  kpi.description.formulas = [{ name: 'Traffic', items: [{
+    tag: '', formula: lhs + ' = 1', leftExpression: lhs, rightExpression: '1', generalExplanation: '', terms: []
+  }] }];
+  kpi.displayTransfer.weight = { type: 'equation', leftExpression: lhs };
+  kpi.sources[0].transfer = { targetNetwork: 'TDM', operator: 'P2L_SUM' };
+  const [exported] = buildSystematicJsonExport(config, [kpi]).KPIs;
+  const source = exported.Source[0];
+  assert.equal(source.type, 'dataField');
+  assert.deepEqual(source.transfer?.call?.arguments, ['TDM', 'observations', weight('observations', 'speed')]);
+  assert.deepEqual(exported.DisplayTransfer?.call?.arguments[3], { type: 'equation', leftExpression: lhs });
+  kpi.sources[0].transfer = { targetNetwork: 'TDM', operator: 'P2L_AVGW' };
+  const partial = JSON.parse(JSON.stringify(buildSystematicJsonExport(config, [kpi]))).KPIs[0].Source[0];
+  assert.deepEqual(partial.transfer, { targetNetwork: 'TDM', operator: 'P2L_AVGW' });
+});
+
+test('weights shared with explicit sources count once and equation weights add no table field', () => {
+  const { config, kpi, dependent } = fixture();
+  kpi.sources.push({ ...weight('observations', 'count'), id: 'count-citation', latex: 'c' });
+  kpi.displayTransfer.weight = { type: 'equation', leftExpression: 'w_{Link}' };
+  assert.deepEqual(effectiveKpiSources(kpi), kpi.sources);
+  assert.equal(sourceStatus(config, dependent), 'Partial');
+  assert.equal(sourceFilterEntry(config, kpi).keys.has(sourceTableFilterKey('model')), false);
+  assert.deepEqual(traceKpiSupport(config, weight('model', 'travel')), []);
+});
+
+test('moving a weight column respects link networks and same-table source weights', () => {
+  const { config } = fixture();
+  assert.equal(moveTableField(config, 'observations', 'speed', 'other-model').moved, false);
+  assert.equal(separatedTransferWeightCount(config, 'model', 'travel'), 0);
+  const movedDisplay = moveTableField(config, 'model', 'travel', 'other-model');
+  assert.equal(movedDisplay.moved, true);
+  assert.deepEqual(movedDisplay.config.kpis[0].displayTransfer?.weight, weight('other-model', 'travel'));
+  for (const id of ['speed', 'count']) {
+    assert.equal(separatedTransferWeightCount(config, 'observations', id), 1);
+    const result = moveTableField(config, 'observations', id, 'other-observations');
+    assert.equal(result.moved, true);
+    const source = result.config.kpis[0].sources[0] as KpiDataFieldSource;
+    assert.equal(source.transfer?.operator, 'L2L_INVAVGW');
+    assert.equal(source.transfer?.weight, undefined);
+    assert.equal(source.dataSourceId, id === 'speed' ? 'other-observations' : 'observations');
+  }
+});
+
+async function conflationSheet(config: KpiPoolConfig, columns: KpiExcelColumnKey[]) {
+  const rows = buildKpiExcelRows(config, config.kpis, { userGroups: [], useCases: [], performanceAreas: [] });
+  const zip = await JSZip.loadAsync(await createKpiExcelWorkbook('Test', rows, columns));
+  return zip.file('xl/worksheets/sheet1.xml')!.async('string');
+}
+
+function cellText(sheet: string, address: string) {
+  const cell = sheet.match(new RegExp(`<c r="${address}"[^>]*>([\\s\\S]*?)</c>`));
+  assert.ok(cell, `Missing worksheet cell ${address}`);
+  return [...cell[1].matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g)].map((match) => match[1]).join('')
+    .replaceAll('&amp;', '&');
+}
+
+test('optional Excel columns export named P2L and L2L arguments for each source citation and scenario', async () => {
+  const { config, kpi } = fixture();
+  config.dataSources[0].name = 'Speed & Flow';
+  config.dataSources[0].category = 'Scenario Upstream';
+  config.dataSources[1].name = 'Travel Model';
+  config.dataSources.push({ id: 'sensors', name: 'Count stations', spatialUnit: 'Point', fields: [field('volume')], fieldGroups: [] });
+  kpi.scenarioType = 'Inter-Scenario';
+  kpi.scenarioNames = ['Baseline', 'Build'];
+  const observation = kpi.sources[0];
+  kpi.sources = [
+    { ...observation, id: 'before', scenarioSlot: 0 }, { ...observation, id: 'after', scenarioSlot: 1 },
+    { ...weight('sensors', 'volume'), id: 'volume', latex: 'n', transfer: { targetNetwork: 'Rhino', operator: 'P2L_SUM' } }
+  ];
+  config.kpis = [kpi];
+
+  const sheet = await conflationSheet(config, ['displayConflation', 'sourceConflations', 'name']);
+  assert.deepEqual(['A3', 'B3', 'C3'].map((address) => cellText(sheet, address)), ['Name', 'Source Conflations', 'Display Conflation']);
+  assert.match(sheet, /<dimension ref="A1:C4"\/>/);
+  const lines = cellText(sheet, 'B4').split('\n');
+  assert.equal(lines.length, 3);
+  for (const scenario of kpi.scenarioNames) {
+    const line = lines.find((entry) => entry.includes(scenario));
+    assert.ok(line, `Missing ${scenario} citation`);
+    assert.ok(line.includes('L2L_INVAVGW(T=TDM, S=TMC, V=Speed & Flow.speed, W=Speed & Flow.count)'));
+  }
+  assert.ok(lines.some((line) => line.includes('P2L_SUM(T=Rhino, P=Count stations, V=Count stations.volume)')));
+  assert.equal(cellText(sheet, 'C4'), 'L2L_INVAVGW(T=OSM, S=TDM, V=Calculated KPI (Network speed), W=Travel Model.travel)');
+  for (const [key, label] of [['sourceConflations', 'Source Conflations'], ['displayConflation', 'Display Conflation']] as const) {
+    const only = await conflationSheet(config, [key]);
+    assert.match(only, /<dimension ref="A1:A4"\/>/);
+    assert.equal(cellText(only, 'A3'), label);
+    assert.equal(cellText(only, 'A4'), cellText(sheet, key === 'sourceConflations' ? 'B4' : 'C4'));
+  }
+});
+
+test('Excel display conflation includes a selected equation result and leaves migrated, OSM and other-scale rows blank', async () => {
+  const { config, kpi, dependent } = fixture();
+  const leftExpression = 'x_{Link}';
+  kpi.displayTransfer.weight = { type: 'equation', leftExpression };
+  kpi.description.formulas = [{ name: 'Weight', items: [{
+    tag: '', leftExpression, rightExpression: '1', formula: leftExpression + ' = 1', terms: [], generalExplanation: ''
+  }] }];
+  const legacy = createBlankKpi();
+  legacy.spatialScales.link = { ...legacy.spatialScales.link, applicable: true, isBasicUnit: true };
+  const [migrated] = repairConfig({ ...createBlankConfig(), schemaVersion: 58, kpis: [legacy] }).config.kpis;
+  assert.equal(migrated.linkNetwork, 'TDM');
+  assert.equal(migrated.displayTransfer, undefined);
+  const osm = { ...legacy, id: 'osm', linkNetwork: 'OSM' as const };
+  config.kpis = [kpi, migrated, osm, dependent].map((entry, index) => ({ ...entry, displayNumber: index + 1 }));
+  const sheet = await conflationSheet(config, ['displayConflation']);
+  assert.equal(cellText(sheet, 'A4'), 'L2L_INVAVGW(T=OSM, S=TDM, V=Calculated KPI (Network speed), W=Equation (x_{Link}))');
+  for (const address of ['A5', 'A6', 'A7']) assert.equal(cellText(sheet, address), '');
+});

@@ -1,0 +1,130 @@
+.link-transfer-source,
+.link-transfer-display {
+  grid-column: 1 / -1;
+  min-width: 0;
+  text-align: left;
+}
+
+.link-transfer-display {
+  padding: 8px 10px;
+  border-top: 1px solid #dce4e8;
+}
+
+.link-transfer-bar,
+.link-transfer-heading,
+.link-transfer-heading > span,
+.link-transfer-action {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.link-transfer-heading {
+  flex-wrap: wrap;
+  gap: 3px 10px;
+  margin-bottom: 6px;
+  color: #344d5a;
+  font-size: 11px;
+}
+
+.link-transfer-heading > span {
+  color: #60727b;
+  font-size: 10px;
+}
+
+.link-transfer-action {
+  min-height: 20px;
+  border: 0;
+  background: transparent;
+  padding: 1px 4px;
+  color: #356579;
+  font-size: 11px;
+}
+
+.link-transfer-action:hover {
+  text-decoration: underline;
+}
+
+.link-transfer-action:focus-visible {
+  outline: 2px solid #537e92;
+  outline-offset: 1px;
+}
+
+.link-transfer-remove {
+  margin-left: auto;
+  color: #6c5c59;
+}
+
+.link-transfer-body {
+  margin: 3px 2px 2px;
+}
+
+.link-transfer-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 6px 8px;
+}
+
+.link-transfer-field {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+  color: #506571;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.link-transfer-target {
+  flex: 0 1 110px;
+}
+
+.link-transfer-operator {
+  flex: 0 1 218px;
+}
+
+.link-transfer-weight {
+  flex: 1 1 185px;
+}
+
+.link-transfer-field select,
+.link-transfer-field .source-table-quick-input {
+  box-sizing: border-box;
+  min-height: 27px;
+  padding: 4px 6px;
+  border: 1px solid #bdcbd2;
+  border-radius: 5px;
+  background-color: #fff;
+  color: #294958;
+  font-size: 11px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+}
+
+.link-transfer-field .source-table-quick-input:focus-within,
+.link-transfer-field select:focus-visible {
+  border-color: #537e92;
+  box-shadow: 0 0 0 1px #537e92;
+}
+
+.link-transfer-weight .source-table-quick-input input {
+  text-overflow: ellipsis;
+}
+
+.link-transfer-weight .source-table-quick-options {
+  margin: 0;
+  text-align: left;
+  font-weight: 400;
+}
+
+.link-transfer-issue,
+.link-transfer-action.is-incomplete {
+  color: #815420;
+}
+
+.link-transfer-issue {
+  margin-top: 4px;
+  font-size: 10px;
+  font-weight: 500;
+}

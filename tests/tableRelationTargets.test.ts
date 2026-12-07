@@ -27,6 +27,16 @@ test('custom geography units are matched by their trimmed value, distinct from u
   assert.deepEqual(ids(relationTargetTables(withoutCustomUnit, 'zones', relation('oneToMany'))), ['links', 'unspecified']);
 });
 
+test('retargeting a Link join preserves the related endpoint’s network', () => {
+  const tables: DataSource[] = [
+    table('zones', 'TAZ'),
+    { ...table('links', 'Link'), linkNetwork: 'Rhino' },
+    { ...table('same-network', 'Link'), linkNetwork: 'Rhino' },
+    { ...table('other-network', 'Link'), linkNetwork: 'TDM' }
+  ];
+  assert.deepEqual(ids(relationTargetTables(tables, 'zones', relation('oneToMany'))), ['links', 'same-network']);
+});
+
 test('new joins allow different geography units and always exclude the anchor table', () => {
   const tables = [table('zones', 'TAZ'), table('links', 'Link'), table('other-zones', 'TAZ')];
   assert.deepEqual(ids(relationTargetTables(tables, 'zones')), ['links', 'other-zones']);

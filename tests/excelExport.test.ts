@@ -109,14 +109,17 @@ test('exports only selected columns in the shared column-definition order', asyn
   assert.doesNotMatch(worksheet, />Use Case</);
 });
 
-test('keeps every export option in the workbook when no column selection is supplied', async () => {
+test('keeps the original twelve columns by default and makes both conflation columns opt-in', async () => {
   const bytes = await createKpiExcelWorkbook('Test', []);
   const zip = await JSZip.loadAsync(bytes);
   const worksheet = await zip.file('xl/worksheets/sheet1.xml')?.async('string');
 
   assert.ok(worksheet);
-  assert.match(worksheet, new RegExp(`<dimension ref="A1:${String.fromCharCode(64 + KPI_EXCEL_COLUMNS.length)}3"\\/>`));
-  KPI_EXCEL_COLUMNS.forEach(({ label }) => assert.match(worksheet, new RegExp(`>${label}<`)));
+  assert.match(worksheet, /<dimension ref="A1:L3"\/>/);
+  const headers = [...worksheet.match(/<row r="3"[^>]*>(.*?)<\/row>/s)![1].matchAll(/<t[^>]*>([^<]*)<\/t>/g)].map((match) => match[1]);
+  assert.deepEqual(headers, ['KPI Number', 'User Group', 'Use Case', 'Name', 'Description', 'Notes', 'Labels', 'Performance Areas', 'Status', 'Unit', 'Source', 'Source Status']);
+  assert.ok(KPI_EXCEL_COLUMNS.some(({ label }) => label === 'Source Conflations'));
+  assert.ok(KPI_EXCEL_COLUMNS.some(({ label }) => label === 'Display Conflation'));
 });
 
 test('includes the source-table group in schema workbook metadata', async () => {

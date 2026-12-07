@@ -164,6 +164,11 @@ export const reconcileKpiScenarios = (config: Pick<KpiPoolConfig, 'dataSourceGro
     return replacements.get(token)!;
   }) : text;
   return { ...kpi, scenarioNames, sources,
+    ...(kpi.displayTransfer?.weight?.type === 'equation' ? {
+      displayTransfer: { ...kpi.displayTransfer, weight: {
+        type: 'equation', leftExpression: replace(kpi.displayTransfer.weight.leftExpression)
+      } }
+    } : {}),
     description: { ...kpi.description, formulas: kpi.description.formulas.map((group) => ({ ...group, items: group.items.map((item) => ({ ...item, formula: replace(item.formula), leftExpression: replace(item.leftExpression), rightExpression: replace(item.rightExpression), terms: item.terms.map((term) => ({ ...term, term: replace(term.term) })) })) })) },
     spatialScales: Object.fromEntries(Object.entries(kpi.spatialScales).map(([key, scale]) => [key, { ...scale, formula: replace(scale.formula), leftExpression: replace(scale.leftExpression), rightExpression: replace(scale.rightExpression) }])) as KpiMetric['spatialScales']
   };

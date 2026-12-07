@@ -1,3 +1,4 @@
+import { effectiveKpiSources } from './kpiSourceDependencies.js';
 import type { KpiPoolConfig } from './types.js';
 
 export type SupportTarget = { dataSourceId: string; fieldId?: string };
@@ -29,7 +30,7 @@ export function traceKpiSupport(config: KpiPoolConfig, target: SupportTarget): K
     });
   }));
   config.kpis.forEach((kpi) => {
-    kpi.sources.forEach((source) => {
+    effectiveKpiSources(kpi).forEach((source) => {
       if (source.type === 'dataField') connect(fieldKey(source.dataSourceId, source.fieldId), kpiKey(kpi.id));
       if (source.type === 'kpi') connect(kpiKey(source.kpiId), kpiKey(kpi.id));
     });

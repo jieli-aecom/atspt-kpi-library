@@ -523,6 +523,8 @@ h1 {
 .excel-export-column-list {
   display: grid;
   gap: 2px;
+  max-height: max(110px, calc(100dvh - 150px));
+  overflow-y: auto;
   padding: 8px 10px;
 }
 
@@ -2541,6 +2543,49 @@ h1 {
   flex-direction: column;
   gap: 3px;
   max-width: 150px;
+}
+
+.link-network-select {
+  max-width: 100%;
+  min-width: 0;
+  padding: 3px 5px;
+  border: 1px solid #bfced6;
+  border-radius: 4px;
+  background: white;
+  color: #315f70;
+  font: inherit;
+  font-size: 12px;
+}
+
+.link-network-select:invalid {
+  border-color: #ba8847;
+}
+
+.transfer-weight-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 0;
+  background: transparent;
+  color: #315f70;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.spatial-scale-card-heading:has(.link-network-select) {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.spatial-scale-card-heading:has(.link-network-select) > strong {
+  flex: 1;
+}
+
+.formula-items-heading small {
+  color: #53636d;
+  font-weight: 500;
 }
 
 .data-source-custom-unit {
@@ -7763,6 +7808,9 @@ h1 {
 }
 
 .source-summary-item.is-data-field { display: inline-flex; align-items: center; gap: 3px; }
+.source-summary-field-line { display: inline-flex; align-items: center; gap: 3px; max-width: 100%; min-width: 0; }
+.source-summary-item.has-transfer { flex-direction: column; align-items: flex-start; gap: 1px; }
+.source-transfer-destination { font-size: 9px; color: #39596b; white-space: nowrap; }
 .source-summary-field-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .source-summary-item .field-flags { flex-shrink: 0; }
 

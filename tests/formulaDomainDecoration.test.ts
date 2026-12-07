@@ -8,6 +8,7 @@ import { defaultSpatialScaleDefinitions, spatialScaleDefinitionKeys, genericSpat
 import { indexedScaleLatex } from '../src/globalDefinitions.ts';
 import { createBlankConfig } from '../src/configSchema.ts';
 import { kpiCatalogChangeAffectsRow } from '../src/kpiCatalogChanges.ts';
+import { transferWeightFields } from '../src/kpiSourceDependencies.ts';
 
 // Exercise the actual renderer without mounting the application's browser UI.
 const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
@@ -17,6 +18,7 @@ const compiled = ts.transpileModule(`${renderer}
 function getDomainTokens(config, kpi) { ${domainTokens} return fieldDomainTokens; }
 ({ decorateFormulaTokens, getDomainTokens, formulaTokenTarget, spatialScaleFormulaTokens, unusedKpiSourceIds });`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 const { decorateFormulaTokens, getDomainTokens, formulaTokenTarget, spatialScaleFormulaTokens, unusedKpiSourceIds } = runInNewContext(compiled, {
+  transferWeightFields,
   katex, spatialScaleKeys: [], spatialScaleLabels: {}, genericSpatialUnits, spatialScaleDefinitionKeys, indexedScaleLatex,
   useMemo: (fn: () => unknown) => fn(),
   formulaFieldDomains: (config: { domains: unknown[] }) => config.domains,

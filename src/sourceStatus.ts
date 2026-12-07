@@ -1,4 +1,5 @@
-import type { KpiPoolConfig, KpiSourceItem } from './types.js';
+import { effectiveKpiSources } from './kpiSourceDependencies.js';
+import type { KpiMetric, KpiPoolConfig, KpiSourceItem } from './types.js';
 
 export const sourceStatuses = ['Unavailable', 'Stand-In', 'Partial', 'Ready'] as const;
 export type SourceStatus = typeof sourceStatuses[number];
@@ -13,7 +14,7 @@ export const fieldStatus = (field?: { status?: unknown }): SourceStatus =>
 
 // Readiness is limited by every selected table field and prerequisite KPI.
 // Other source types have no status; an empty set must not imply readiness.
-export function sourceStatus(config: Pick<KpiPoolConfig, 'dataSources' | 'kpis'>, sources: readonly KpiSourceItem[]): SourceStatus {
+export function sourceStatus(config: Pick<KpiPoolConfig, 'dataSources' | 'kpis'>, selection: KpiMetric | readonly KpiSourceItem[]): SourceStatus {
   const kpisById = new Map(config.kpis.map((kpi) => [kpi.id, kpi]));
   const resolved = new Map<string, SourceStatus>();
   const resolving = new Set<string>();
@@ -25,7 +26,7 @@ export function sourceStatus(config: Pick<KpiPoolConfig, 'dataSources' | 'kpis'>
     // Missing prerequisites and dependency cycles cannot establish readiness.
     if (!kpi || resolving.has(kpiId)) return 'Unavailable';
     resolving.add(kpiId);
-    const status = selectedSourceStatus(kpi.sources);
+    const status = selectedSourceStatus(effectiveKpiSources(kpi));
     resolving.delete(kpiId);
     resolved.set(kpiId, status);
     return status;
@@ -46,7 +47,7 @@ export function sourceStatus(config: Pick<KpiPoolConfig, 'dataSources' | 'kpis'>
     return hasStatus ? sourceStatuses[minimum] : 'Unavailable';
   };
 
-  return selectedSourceStatus(sources);
+  return selectedSourceStatus(effectiveKpiSources('sources' in selection ? selection : { sources: selection }));
 }
 
 export const meetsSourceStatus = (status: SourceStatus | undefined, minimum: SourceStatusFilter) =>

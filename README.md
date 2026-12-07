@@ -110,7 +110,7 @@ All methods require `Authorization: Bearer <KPI_LIBRARY_SECRET>`. Responses use 
 
 ## Schema compatibility
 
-`CURRENT_SCHEMA_VERSION` in [`src/types.ts`](src/types.ts) is the authoritative schema version. The current version is `53`.
+`CURRENT_SCHEMA_VERSION` in [`src/types.ts`](src/types.ts) is the authoritative schema version. Schema 59 adds TDM, TMC, Rhino, and OSM Link networks. Earlier Link tables and Link-based KPIs migrate to TDM. Their OSM display transfer stays empty until an editor specifies one.
 
 Schema 53 makes the numeric `displayNumber` optional (`null` when blank), separate from the internal `id`. Older rows without numbers, new rows, and duplicates start blank so users can assign numbers gradually. Valid existing numbers are preserved; missing, invalid, or colliding numbers become blank, including during imports and concurrent merges. Assigned numbers must be unique, and users can clear a number to leave it unassigned. The Name column sorts numerically and keeps that direction as a secondary sort when another column is sorted. Unnumbered rows follow numbered rows in either direction and retain their stored order within primary-sort ties. Clearing all sorts restores manual row order. Its filter combines name/description text, an exact KPI number, status, note labels, and scenario buttons; multiple scenario selections match any selected type.
 
@@ -128,7 +128,7 @@ When introducing a future schema:
 
 ## Config shape
 
-- `schemaVersion`: currently `53`
+- `schemaVersion`: currently `59`
 - `title`: library title
 - `updatedAt`: ISO timestamp written by the server or during HTML export
 - `enums`: prerequisite module, user group, previous application, federal requirement, performance area, and group-owned domain definitions
@@ -142,7 +142,9 @@ See [`src/types.ts`](src/types.ts) for the complete current model.
 
 ## Systematic JSON export
 
-**Export as JSON** downloads the KPIs in the current filtered and sorted view. Each exported KPI contains only Name, Note, Source, Formula, Spatial Scales, Performance Areas, User Group, and Use Case. The file also includes the domain definitions used by those columns and the library's complete data-source definitions.
+**Export as JSON** downloads the KPIs in the current filtered and sorted view. The report includes source fields, formulas, spatial scales, use-case assignments, and configured transfers. Its domain definitions include the four Link networks and all 28 transfer operators.
+
+In **KPI sources**, choose **Conflate source** on a Link or Point field to select a target network and an operator. Weighted operators also use a field from the same table. In **Spatial Scales**, choose the network for a basic Link KPI. A new non-OSM Link KPI needs an OSM display operator before saving. Its weight can come from a table on the base network or from the left-hand side of a KPI equation. Table fields used for either weight appear among the KPI’s sources.
 
 ## Excel export
 
@@ -150,5 +152,7 @@ See [`src/types.ts`](src/types.ts) for the complete current model.
 per user-group/use-case assignment with the KPI name, overview description, notes, comma-separated note labels, and
 the performance areas scoped to that use case. Common Markdown decorations in a note are converted to readable plain
 text. User-group, use-case, performance-area, and note-presence filters also narrow the exported rows.
+
+In **Export Excel**, select **Source Conflations** to list each cited field’s transfer, one call per line. Select **Display Conflation** to include the transfer of the calculated KPI to OSM. Each call identifies its target, source, value, and any weight. Both columns start unchecked and have blank cells where no transfer is configured.
 
 Scenario tags, scenario-dependent sources, and schema 45 migration behavior are documented in [docs/SCENARIOS.md](docs/SCENARIOS.md).

@@ -26,7 +26,24 @@ export type SpatialUnit = string;
 export const isSpatialUnit = (value: unknown): value is SpatialUnit =>
   typeof value === 'string';
 
-export const CURRENT_SCHEMA_VERSION = 58 as const;
+export const CURRENT_SCHEMA_VERSION = 59 as const;
+
+export const linkNetworks = ['TDM', 'TMC', 'Rhino', 'OSM'] as const;
+export type LinkNetwork = typeof linkNetworks[number];
+
+type TransferStatistic = 'SUM' | 'MIN' | 'MAX' | 'AVG' | 'CAT' | 'SUMW' | 'AVGW' | 'CATW';
+export type TransferOperatorId = `${'P2L' | 'L2L' | 'L2A'}_${TransferStatistic}` |
+  `${'L2L' | 'L2A'}_${'INVAVG' | 'INVAVGW'}`;
+export type TransferWeight =
+  | { type: 'dataField'; dataSourceId: string; fieldId: string }
+  | { type: 'equation'; leftExpression: string };
+
+/** The owning citation or KPI supplies the source layer and value. */
+export type LinkTransfer = {
+  targetNetwork: LinkNetwork;
+  operator?: TransferOperatorId;
+  weight?: TransferWeight;
+};
 
 export type SpatialScaleDefinition = { name: string; latex: string };
 export type SpatialScaleDefinitions = Record<SpatialScaleDefinitionKey, SpatialScaleDefinition>;
@@ -127,6 +144,7 @@ export type DataSource = {
   potentiallyUnavailable?: boolean;
   potentiallyUnavailableNote?: string;
   spatialUnit: SpatialUnit;
+  linkNetwork?: LinkNetwork;
   customUnit?: string;
   primaryKeyFieldId?: string;
   fields: DataSourceField[];
@@ -195,6 +213,7 @@ export const kpiScenarioTypes = ['Base Year', 'Scenario', 'Inter-Scenario'] as c
 export type KpiScenarioType = typeof kpiScenarioTypes[number];
 
 export type KpiDataFieldSource = {
+  transfer?: LinkTransfer;
   scenarioSlot?: 0 | 1;
   scenarioBaseLatex?: string;
   id: string;
@@ -293,6 +312,9 @@ export const kpiStatuses = ['Drafted', 'Question', 'Reviewed'] as const;
 export type KpiStatus = typeof kpiStatuses[number];
 
 export type KpiMetric = {
+  linkNetwork?: LinkNetwork;
+  displayTransfer?: LinkTransfer;
+  legacyOsmTransferPending?: true;
   displayNumber: number | null;
   status: KpiStatus;
   unit: string;

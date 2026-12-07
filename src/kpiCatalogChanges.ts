@@ -35,6 +35,7 @@ const summarizeKpiCatalogChanges = (previous: KpiPoolConfig, next: KpiPoolConfig
         previousKpi.description.overview !== nextKpi.description.overview ||
         // Source edits can change readiness badges through prerequisite chains.
         !sameStructuredValue(previousKpi.sources, nextKpi.sources) ||
+        !sameStructuredValue(previousKpi.displayTransfer?.weight, nextKpi.displayTransfer?.weight) ||
         !sameStructuredValue(previousKpi.dimensions, nextKpi.dimensions)
       ) changedKpiIds.add(nextKpi.id);
     }

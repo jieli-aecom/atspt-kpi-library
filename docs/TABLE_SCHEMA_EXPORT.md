@@ -1,5 +1,7 @@
 # Table schema exports
 
+Schema 59 includes `LinkNetwork` on Link tables. The value is `TDM`, `TMC`, `Rhino`, or `OSM`. A table field used as a transfer weight counts toward its KPI support.
+
 ## Field readiness (schema 58)
 
 Each table field has a status: Ready (green), Partial (light green), Stand-In (yellow), or Unavailable (gray). Set it with the compact four-dot controls to the left of the ellipsis button in the field list, or under Status in the Field details window opened by that button. The selected dot has a circular outline; hovering a dot shows its status label. Migration maps Sample and With Sample to Stand-In, and Not Ready, missing, or invalid statuses to Unavailable. Statuses survive save, HTML export/import, and relationship field collapse/expansion. Table-schema JSON includes Status on each field, including dimension-expanded fields.
@@ -9,6 +11,8 @@ The KPI Source cell displays a status dot immediately after each selected table 
 KPI Excel exports include **Source** followed by **Source Status**, with the aggregate status label and colored dot. Selecting Source always includes its status column.
 
 The Source Tables library toolbar provides **View diagram**, **Export Excel**, and **Export JSON**. Both exports use the current in-memory schema, including unsaved edits. Add tables within categories. The diagram retains its SVG and PNG exports.
+
+Link tables carry a `LinkNetwork` in table-schema JSON and a named link network in the Excel sheet metadata. Fields used to weight a source transfer or an OSM display transfer count toward source readiness, filtering, supported KPIs, and the KPI Excel source list. Equation weights refer to formula results within the KPI.
 
 ## JSON format
 

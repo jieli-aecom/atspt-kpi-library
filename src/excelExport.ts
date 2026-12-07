@@ -1,11 +1,13 @@
 import { relationPrincipalId, visibleRelationFields } from './tableRelations.js';
 import { fieldFlagsText, fieldFlagTone } from './fieldFlags';
 import { sourceTableUnit } from './types.js';
+import { effectiveKpiSources } from './kpiSourceDependencies.js';
+import { displayTransferCall, sourceSpatialLabel, sourceTransferCall, type TransferCall } from './linkTransfers.js';
 import JSZip from 'jszip';
 import { fieldSourceRows } from './fieldSourceSummary';
 import { traceKpiSupport } from './kpiSupport';
 import { sortKpisByNumber } from './kpiNumbers.js';
-import { sourceStatus, sourceStatusColors, type SourceStatus } from './sourceStatus';
+import { fieldStatus, sourceStatus, sourceStatusColors, type SourceStatus } from './sourceStatus';
 import type { DataSource, DataSourceField, KpiMetric, KpiPoolConfig } from './types';
 
 const EXCEL_MIME_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -21,6 +23,8 @@ export type KpiExcelRow = {
   source?: string;
   sourceItems?: { label: string; status?: SourceStatus }[];
   sourceStatus?: SourceStatus;
+  sourceConflations?: string;
+  displayConflation?: string;
   status?: string;
   unit?: string;
   userGroup: string;
@@ -38,6 +42,7 @@ type KpiExcelColumnDefinition = {
   label: string;
   width: number;
   richTextKey?: 'noteMarkdown';
+  optIn?: true;
 };
 
 export const KPI_EXCEL_COLUMNS = [
@@ -52,10 +57,13 @@ export const KPI_EXCEL_COLUMNS = [
   { key: 'status', label: 'Status', width: 16 },
   { key: 'unit', label: 'Unit', width: 20 },
   { key: 'source', label: 'Source', width: 58 },
-  { key: 'sourceStatus', label: 'Source Status', width: 20 }
+  { key: 'sourceStatus', label: 'Source Status', width: 20 },
+  { key: 'sourceConflations', label: 'Source Conflations', width: 78, optIn: true },
+  { key: 'displayConflation', label: 'Display Conflation', width: 78, optIn: true }
 ] as const satisfies readonly KpiExcelColumnDefinition[];
 
 export type KpiExcelColumnKey = (typeof KPI_EXCEL_COLUMNS)[number]['key'];
+export const DEFAULT_KPI_EXCEL_COLUMNS = KPI_EXCEL_COLUMNS.filter(column => !('optIn' in column)).map(column => column.key);
 
 export type ExcelRichTextRun = {
   text: string;
@@ -285,6 +293,20 @@ export const markdownToExcelRichText = (markdown: string): ExcelRichTextRun[] =>
 export const markdownToExcelText = (markdown: string) =>
   markdownToExcelRichText(markdown).map((run) => run.text).join('');
 
+function formatExcelTransfer(call: TransferCall, tables: ReadonlyMap<string, DataSource>, kpi: KpiMetric): string {
+  const [target, source, value, weight] = call.arguments;
+  const fieldName = (ref: { dataSourceId: string; fieldId: string }) => {
+    const table = tables.get(ref.dataSourceId);
+    const field = table?.fields.find(entry => entry.id === ref.fieldId);
+    return `${table?.name || ref.dataSourceId}.${field?.name || ref.fieldId}`;
+  };
+  const sourceArg = call.operator.startsWith('P2L_') ? `P=${tables.get(source)?.name || source}` : `S=${source}`;
+  const valueName = value.type === 'kpiResult' ? `Calculated KPI (${kpi.name || kpi.id})` : fieldName(value);
+  const args = [`T=${target}`, sourceArg, `V=${valueName}`];
+  if (weight) args.push(`W=${weight.type === 'equation' ? `Equation (${weight.leftExpression})` : fieldName(weight)}`);
+  return `${call.operator}(${args.join(', ')})`;
+}
+
 export const buildKpiExcelRows = (
   config: KpiPoolConfig,
   kpis: readonly KpiMetric[],
@@ -295,6 +317,7 @@ export const buildKpiExcelRows = (
   const performanceAreaById = new Map(config.enums.performanceArea.map((option) => [option.id, option]));
   const noteLabelById = new Map(config.noteLabels.map((label) => [label.id, label.name]));
   const selectedPerformanceAreaIds = new Set(filters.performanceAreas);
+  const tablesById = new Map(config.dataSources.map(table => [table.id, table]));
 
   return sortKpisByNumber([...kpis], 'asc').flatMap((kpi) => {
     const assignments = unique(
@@ -330,20 +353,25 @@ export const buildKpiExcelRows = (
 
     if (matchingAssignments.length === 0) return [];
 
-    const sourceItems = kpi.sources.map((source) => {
+    const sourceItems = effectiveKpiSources(kpi).map((source) => {
       let label: string;
+      let status: SourceStatus | undefined;
       switch (source.type) {
         case 'dataField': {
-          const table = config.dataSources.find((table) => table.id === source.dataSourceId);
+          const table = tablesById.get(source.dataSourceId);
           const group = config.dataSourceGroups.find((group) => group.itemIds.includes(source.dataSourceId));
           const field = table?.fields.find((field) => field.id === source.fieldId);
           label = [group?.name, table?.name ?? 'Missing table', field?.name ?? 'Missing field'].filter(Boolean).join(' · ');
+          if (table && (table.linkNetwork || source.transfer)) label += ` by ${sourceSpatialLabel(config, table, source.transfer)}`;
+          if (source.isTransferWeight) label += ' (transfer weight)';
+          status = fieldStatus(field);
           break;
         }
         case 'kpi': {
           const prerequisite = config.kpis.find((kpi) => kpi.id === source.kpiId);
           const number = prerequisite?.displayNumber;
           label = `KPI${number == null ? '' : ` ${number}`}: ${prerequisite?.name ?? 'Missing KPI'}`;
+          status = sourceStatus(config, [source]);
           break;
         }
         case 'lookup': label = `Lookup: ${config.lookups.find((lookup) => lookup.id === source.lookupId)?.outputName ?? 'Missing lookup'}`; break;
@@ -351,8 +379,17 @@ export const buildKpiExcelRows = (
         case 'custom': label = source.name; break;
       }
       // Match the Source cell in the app: only fields and prerequisite KPIs have readiness.
-      return { label, status: source.type === 'dataField' || source.type === 'kpi' ? sourceStatus(config, [source]) : undefined };
+      return { label, status };
     });
+
+    const sourceConflations = kpi.sources.flatMap(source => {
+      if (source.type !== 'dataField' || !source.transfer) return [];
+      const call = sourceTransferCall(config, source);
+      if (!call) return [];
+      const scenario = source.scenarioSlot === undefined ? '' : `[${kpi.scenarioNames[source.scenarioSlot]}] `;
+      return [scenario + formatExcelTransfer(call, tablesById, kpi)];
+    });
+    const displayCall = displayTransferCall(config, kpi);
 
     return [{
       displayNumber: kpi.displayNumber,
@@ -369,7 +406,9 @@ export const buildKpiExcelRows = (
       status: kpi.status,
       source: sourceItems.map(({ label }) => label).join('\n'),
       sourceItems,
-      sourceStatus: sourceStatus(config, kpi.sources),
+      sourceStatus: sourceStatus(config, kpi),
+      sourceConflations: sourceConflations.join('\n'),
+      displayConflation: displayCall ? formatExcelTransfer(displayCall, tablesById, kpi) : '',
       unit: kpi.unit,
       name: kpi.name,
       description: kpi.description.overview,
@@ -386,7 +425,7 @@ export const buildKpiExcelRows = (
 export async function createKpiExcelWorkbook(
   title: string,
   rows: readonly KpiExcelRow[],
-  selectedColumnKeys: readonly KpiExcelColumnKey[] = KPI_EXCEL_COLUMNS.map(({ key }) => key)
+  selectedColumnKeys: readonly KpiExcelColumnKey[] = DEFAULT_KPI_EXCEL_COLUMNS
 ): Promise<Uint8Array> {
   const zip = new JSZip();
   const now = new Date().toISOString();
@@ -492,11 +531,16 @@ function worksheetXml(
     .join('');
   const dataRows = rows.map((row, index) => {
     const rowNumber = firstDataRow + index;
-    const sourceLines = selectedColumnKeySet.has('source')
-      ? (row.sourceItems?.map(({ label, status }) => `${status ? '● ' : ''}${label}`).join('\n') ?? row.source ?? '')
-        .split('\n').reduce((count, line) => count + Math.max(1, Math.ceil(line.length / 54)), 0)
-      : 0;
-    const rowHeight = Math.min(409, Math.max(45, sourceLines * 15 + 6));
+    let lines = 0;
+    for (const { key, width } of selectedColumns) {
+      if (key !== 'source' && key !== 'sourceConflations' && key !== 'displayConflation') continue;
+      const content = key === 'source' && row.sourceItems
+        ? row.sourceItems.map(({ label, status }) => `${status ? '● ' : ''}${label}`).join('\n')
+        : row[key] ?? '';
+      const cellLines = content.split('\n').reduce((count, line) => count + Math.max(1, Math.ceil(line.length / (width - 4))), 0);
+      lines = Math.max(lines, cellLines);
+    }
+    const rowHeight = Math.min(409, Math.max(45, lines * 15 + 6));
     return `<row r="${rowNumber}" ht="${rowHeight}" customHeight="1">${selectedColumns.map((column, columnIndex) => {
       const reference = `${columnName(columnIndex + 1)}${rowNumber}`;
       if (column.key === 'displayNumber') {
@@ -696,7 +740,7 @@ function tableSchemaWorksheetXml(config: KpiPoolConfig, source: DataSource) {
   <cols>${columns}</cols>
   <sheetData>
     <row r="1">${stringCell('A1', source.name.trim() || 'Untitled table', 1)}</row>
-    <row r="2">${stringCell('A2', `Category: ${category}. ${sourceGroupText}Spatial unit: ${sourceTableUnit(source) || 'Not specified'}. ${fieldCount}.`, 2)}</row>
+    <row r="2">${stringCell('A2', `Category: ${category}. ${sourceGroupText}Spatial unit: ${(source.linkNetwork ? sourceSpatialLabel(config, source) : sourceTableUnit(source)) || 'Not specified'}. ${fieldCount}.`, 2)}</row>
     ${rows.join('')}
   </sheetData>
   <mergeCells count="${mergeRanges.length}">${mergeRanges.map((range) => `<mergeCell ref="${range}"/>`).join('')}</mergeCells>

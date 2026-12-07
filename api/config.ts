@@ -13,6 +13,7 @@ import {
   mergeImportedConfig
 } from '../src/configMerge.js';
 import type { KpiPoolConfig } from '../src/types.js';
+import { linkConfigurationIssue } from '../src/linkConfigurationIssue.js';
 
 const CONFIG_PATH = 'kpi-library.json';
 const MAX_CONFIG_BYTES = 5 * 1024 * 1024;
@@ -222,6 +223,8 @@ const readWriteRequest = async (request: Request) => {
 };
 
 const writeConfig = async (config: KpiPoolConfig, etag: string | null) => {
+  const issue = linkConfigurationIssue(config);
+  if (issue) throw jsonResponse({ error: issue }, 422);
   const output = prepareForExport(config);
   const blob = await put(CONFIG_PATH, JSON.stringify(output, null, 2), {
     access: 'private',

@@ -1,5 +1,5 @@
 import { relationPrincipalId, visibleRelationFields } from './tableRelations.js';
-import type { DataSource, DataSourceField, KpiPoolConfig, TableSourceCategory } from './types.js';
+import type { DataSource, DataSourceField, KpiPoolConfig, LinkNetwork, TableSourceCategory } from './types.js';
 import { fieldFlags } from './fieldFlags.js';
 import { fieldStatus, type SourceStatus } from './sourceStatus.js';
 
@@ -13,6 +13,7 @@ type SchemaJoin = {
 };
 
 type SchemaTable = {
+  LinkNetwork?: LinkNetwork;
   PK: string | null;
   Flags?: { Name: string; Note?: string }[];
   Fields: { Name: string; Type: string; Status: SourceStatus; ElementType?: string; Virtual?: true; Flags?: { Name: string; Note?: string }[] }[];
@@ -71,6 +72,7 @@ export function buildTableSchemaJsonExport(config: Pick<KpiPoolConfig, 'dataSour
     });
     fieldNames.set(table.id, names);
     const exported: SchemaTable = {
+      ...(table.linkNetwork ? { LinkNetwork: table.linkNetwork } : {}),
       ...(table.potentiallyUnavailable ? { Flags: [{ Name: 'Potentially Unavailable', ...(table.potentiallyUnavailableNote?.trim() ? { Note: table.potentiallyUnavailableNote } : {}) }] } : {}),
       PK: names.get(table.primaryKeyFieldId ?? '')?.[0] ?? null,
       Fields: fields,

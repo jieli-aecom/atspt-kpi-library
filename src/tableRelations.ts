@@ -6,7 +6,7 @@ export const relationTargetTables = (tables: DataSource[], anchorId: string, rel
   if (relation.sourceDataSourceId !== anchorId && relation.targetDataSourceId !== anchorId) return [];
   const otherId = relation.sourceDataSourceId === anchorId ? relation.targetDataSourceId : relation.sourceDataSourceId;
   const other = tables.find((table) => table.id === otherId);
-  return other ? tables.filter((table) => table.id !== anchorId && sourceTableUnit(table) === sourceTableUnit(other)) : [];
+  return other ? tables.filter((table) => table.id !== anchorId && sourceTableUnit(table) === sourceTableUnit(other) && table.linkNetwork === other.linkNetwork) : [];
 };
 
 /** Match the table library's category and group display order during migration. */

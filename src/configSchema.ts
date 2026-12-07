@@ -6,10 +6,14 @@ import { defaultSpatialScaleDefinitions, spatialScaleDefinitionKeys, sourceTable
 import { sourceTableUnit } from './types.js';
 import { migrateParcelTerminology } from './parcelTerminology.js';
 import { normalizeScenarioNames, reconcileKpiScenarios, migrateScenarioDecoration } from './scenarios.js';
+import { isLinkNetwork, isTransferOperatorId, reconcileLinkTransfers } from './linkTransfers.js';
 import { z } from 'zod';
 import { sourceStatuses, fieldStatus } from './sourceStatus.js';
 import {
   CURRENT_SCHEMA_VERSION,
+  linkNetworks,
+  type LinkTransfer,
+  type TransferOperatorId,
   kpiStatuses,
   kpiScenarioTypes,
   tableSourceCategories,
@@ -81,10 +85,31 @@ const formulaItemSchema = z.object({
   terms: z.array(formulaTermSchema)
 });
 
+const transferWeightSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('dataField'), dataSourceId: z.string().min(1), fieldId: z.string().min(1) }),
+  z.object({ type: z.literal('equation'), leftExpression: z.string().trim().min(1) })
+]);
+const linkTransferSchema = z.object({
+  targetNetwork: z.enum(linkNetworks),
+  operator: z.custom<TransferOperatorId>(isTransferOperatorId).optional(),
+  weight: transferWeightSchema.optional()
+});
+
+const repairLinkTransfer = (raw: unknown): LinkTransfer | undefined => {
+  if (!isRecord(raw) || !isLinkNetwork(raw.targetNetwork)) return;
+  const weight = transferWeightSchema.safeParse(raw.weight);
+  return {
+    targetNetwork: raw.targetNetwork,
+    ...(isTransferOperatorId(raw.operator) ? { operator: raw.operator } : {}),
+    ...(weight.success ? { weight: weight.data } : {})
+  };
+};
+
 const kpiSourceItemSchema = z.discriminatedUnion('type', [
   z.object({
     id: z.string().min(1),
     type: z.literal('dataField'),
+    transfer: linkTransferSchema.optional(),
     scenarioSlot: z.union([z.literal(0), z.literal(1)]).optional(),
     scenarioBaseLatex: z.string().optional(),
     dataSourceId: z.string().min(1),
@@ -166,6 +191,7 @@ const dataSourceSchema = z.object({
     message: 'Spatial unit must be a string'
   }),
   customUnit: z.string().optional(),
+  linkNetwork: z.enum(linkNetworks).optional(),
   primaryKeyFieldId: z.string().min(1).optional(),
   fields: z.array(dataSourceFieldSchema),
   fieldGroups: z.array(z.object({
@@ -260,6 +286,9 @@ const defaultFocusSchema = z.object({
 });
 
 const kpiSchema = z.object({
+  linkNetwork: z.enum(linkNetworks).optional(),
+  displayTransfer: linkTransferSchema.optional(),
+  legacyOsmTransferPending: z.literal(true).optional(),
   displayNumber: z.number().finite().nullable(),
   status: z.enum(kpiStatuses),
   unit: z.string(),
@@ -2196,6 +2225,7 @@ const repairDataSources = (rawValue: unknown, valueEnums: ValueEnumDefinition[],
       potentiallyUnavailableNote: stringValue(rawSource.potentiallyUnavailableNote),
       category: tableSourceCategories.includes(rawSource.category as TableSourceCategory) ? rawSource.category as TableSourceCategory : 'Preprocessed Constants',
       spatialUnit,
+      ...(matchingScale === 'link' && isLinkNetwork(rawSource.linkNetwork) ? { linkNetwork: rawSource.linkNetwork } : {}),
       ...(typeof rawSource.customUnit === 'string' ? { customUnit: rawSource.customUnit } : {}),
       primaryKeyFieldId: (() => {
         const candidate = stringValue(rawSource.primaryKeyFieldId).trim();
@@ -2526,11 +2556,13 @@ const repairKpiSources = (rawValue: unknown, warnings: string[], kpiName: string
     const fieldId = stringValue(rawSource.fieldId ?? rawSource.field).trim();
     if (!dataSourceId || !fieldId) return [];
     const legacyOption = stringValue(rawSource.version).trim();
+    const transfer = repairLinkTransfer(rawSource.transfer);
     return [{
       id,
       type,
       dataSourceId,
       fieldId,
+      ...(transfer ? { transfer } : {}),
       ...(rawSource.scenarioSlot === 0 || rawSource.scenarioSlot === 1 ? { scenarioSlot: rawSource.scenarioSlot } : {}),
       ...(typeof rawSource.scenarioBaseLatex === 'string' ? { scenarioBaseLatex: rawSource.scenarioBaseLatex } : {}),
       ...(legacyOption ? { version: legacyOption } : {}),
@@ -2722,6 +2754,15 @@ export class UnsupportedSchemaVersionError extends Error {
   }
 }
 
+const LINK_NETWORK_SCHEMA_VERSION = 59;
+const migrateLinkNetworks = (config: KpiPoolConfig): KpiPoolConfig => ({
+  ...config,
+  dataSources: config.dataSources.map(table => table.spatialUnit === config.spatialScaleDefinitions.link.name
+    ? { ...table, linkNetwork: 'TDM' } : table),
+  kpis: config.kpis.map(kpi => kpi.spatialScales.link.applicable && kpi.spatialScales.link.isBasicUnit
+    ? { ...kpi, linkNetwork: 'TDM', ...(!kpi.displayTransfer ? { legacyOsmTransferPending: true } : {}) } : kpi)
+});
+
 export const repairConfig = (input: unknown): RepairResult => {
   const inputSchemaVersion = isRecord(input) ? Number(input.schemaVersion) : Number.NaN;
   if (Number.isFinite(inputSchemaVersion) && inputSchemaVersion > CURRENT_SCHEMA_VERSION) {
@@ -2738,9 +2779,15 @@ export const repairConfig = (input: unknown): RepairResult => {
   const migratedInput = !Number.isFinite(inputSchemaVersion) || inputSchemaVersion < 44
     ? migrateScenarioDecoration(terminologyInput) : terminologyInput;
 
-  if (isCurrentKpiPoolConfig(migratedInput) && kpiPoolConfigSchema.safeParse(migratedInput).success && reconcileFieldSources(migratedInput) === migratedInput.dataSources) {
-    const kpis = migratedInput.kpis.map((kpi) => reconcileKpiScenarios(migratedInput, kpi));
-    return { config: kpis.every((kpi, index) => kpi === migratedInput.kpis[index]) ? migratedInput : { ...migratedInput, kpis }, warnings: [] };
+  // A valid v58 library only needs the link migration. Retain its authored data and optional fields verbatim.
+  const linkUpgradeOnly = inputSchemaVersion === CURRENT_SCHEMA_VERSION - 1 &&
+    inputSchemaVersion === LINK_NETWORK_SCHEMA_VERSION - 1 && isRecord(migratedInput);
+  const candidate = linkUpgradeOnly ? { ...migratedInput, schemaVersion: CURRENT_SCHEMA_VERSION } : migratedInput;
+  if (isCurrentKpiPoolConfig(candidate) && kpiPoolConfigSchema.safeParse(candidate).success && reconcileFieldSources(candidate) === candidate.dataSources) {
+    const migrated = linkUpgradeOnly ? migrateLinkNetworks(candidate) : candidate;
+    const kpis = migrated.kpis.map((kpi) => reconcileKpiScenarios(migrated, kpi));
+    const config = kpis.every((kpi, index) => kpi === migrated.kpis[index]) ? migrated : { ...migrated, kpis };
+    return { config: reconcileLinkTransfers(config), warnings: linkUpgradeOnly ? [`Upgraded schema version ${inputSchemaVersion} to ${CURRENT_SCHEMA_VERSION}.`] : [] };
   }
 
   const warnings: string[] = [];
@@ -2805,7 +2852,11 @@ export const repairConfig = (input: unknown): RepairResult => {
     const note = stringValue(record.note ?? record.Note ?? record.ambiguities ?? record.Ambiguities);
     const repairedNoteLabels = repairKpiNoteLabels(record.noteLabels ?? record.labels ?? record.Labels, noteLabels, warnings, name);
     const status = record.status ?? record.Status;
+    const displayTransfer = repairLinkTransfer(record.displayTransfer);
     const kpi: KpiMetric = {
+      ...(isLinkNetwork(record.linkNetwork) ? { linkNetwork: record.linkNetwork } : {}),
+      ...(displayTransfer ? { displayTransfer } : {}),
+      ...(record.legacyOsmTransferPending === true ? { legacyOsmTransferPending: true } : {}),
       displayNumber: isKpiNumber(record.displayNumber) ? record.displayNumber : null,
       status: kpiStatuses.includes(status as never) ? status as KpiMetric['status'] : note.trim() || repairedNoteLabels.length ? 'Question' : 'Drafted',
       unit: stringValue(record.unit ?? record.Unit),
@@ -3025,10 +3076,12 @@ export const repairConfig = (input: unknown): RepairResult => {
 
   repaired.kpis = repaired.kpis.map((kpi) => reconcileKpiScenarios(repaired, kpi));
   repaired.dataSources = reconcileFieldSources(repaired, warnings);
-  const parsed = kpiPoolConfigSchema.safeParse(repaired);
+  const needsLinkMigration = !Number.isFinite(inputSchemaVersion) || inputSchemaVersion < LINK_NETWORK_SCHEMA_VERSION;
+  const reconciled = reconcileLinkTransfers(needsLinkMigration ? migrateLinkNetworks(repaired) : repaired);
+  const parsed = kpiPoolConfigSchema.safeParse(reconciled);
   if (!parsed.success) {
     warnings.push('The repaired configuration still had validation issues; preserved the repaired data for review.');
-    return { config: repaired, warnings };
+    return { config: reconciled, warnings };
   }
 
   return { config: parsed.data as KpiPoolConfig, warnings };

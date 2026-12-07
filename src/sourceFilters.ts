@@ -1,4 +1,5 @@
 import { fieldFlags, fieldFlagDefinitions } from './fieldFlags.js';
+import { effectiveKpiSources } from './kpiSourceDependencies.js';
 import { sourceStatus, meetsSourceStatus, type SourceStatusFilter } from './sourceStatus.js';
 import type { KpiMetric, KpiPoolConfig, KpiSourceItem } from './types.js';
 
@@ -17,17 +18,20 @@ export const sourceFilterKey = (source: KpiSourceItem): string => {
   }
 };
 
-export const sourceFilterEntry = (config: KpiPoolConfig, kpi: KpiMetric) => ({
-  status: sourceStatus(config, kpi.sources),
-  keys: new Set(kpi.sources.flatMap((source) => source.type === 'dataField'
-    ? [sourceFilterKey(source), sourceTableFilterKey(source.dataSourceId)] : [sourceFilterKey(source)])),
-  flags: new Set(kpi.sources.flatMap((source) => {
-    if (source.type !== 'dataField') return [];
-    const table = config.dataSources.find((table) => table.id === source.dataSourceId);
-    return [...fieldFlags(table?.fields.find((field) => field.id === source.fieldId)).map((flag) => flag.key),
-      ...(table?.potentiallyUnavailable ? ['unavailable' as const] : [])];
-  }))
-});
+export const sourceFilterEntry = (config: KpiPoolConfig, kpi: KpiMetric) => {
+  const sources = effectiveKpiSources(kpi);
+  return {
+    status: sourceStatus(config, kpi),
+    keys: new Set(sources.flatMap((source) => source.type === 'dataField'
+      ? [sourceFilterKey(source), sourceTableFilterKey(source.dataSourceId)] : [sourceFilterKey(source)])),
+    flags: new Set(sources.flatMap((source) => {
+      if (source.type !== 'dataField') return [];
+      const table = config.dataSources.find((table) => table.id === source.dataSourceId);
+      return [...fieldFlags(table?.fields.find((field) => field.id === source.fieldId)).map((flag) => flag.key),
+        ...(table?.potentiallyUnavailable ? ['unavailable' as const] : [])];
+    }))
+  };
+};
 
 export const matchesSourceFilters = (
   entry: ReturnType<typeof sourceFilterEntry> | undefined,
