@@ -5971,6 +5971,10 @@ h1 {
   font-weight: 650;
 }
 
+.selected-source-domain.is-count-source b::before {
+  content: 'Source domain: ';
+}
+
 .selected-source-domain small,
 .selected-source-dimension small {
   overflow: hidden;

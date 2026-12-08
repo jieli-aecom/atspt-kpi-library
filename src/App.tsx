@@ -3526,16 +3526,21 @@ const GroupedDataSourceDisplay = ({ config, source }: { config: KpiPoolConfig; s
   </span>;
 };
 
-const sourceItemDimensions = (config: KpiPoolConfig, item: KpiSourceItem): DataSourceFieldDimension[] => {
+type SourceItemDimension = DataSourceFieldDimension & { isCountBy?: true };
+
+const sourceItemDimensions = (config: KpiPoolConfig, item: KpiSourceItem): SourceItemDimension[] => {
   if (item.type === 'kpi') {
     return config.kpis.find((kpi) => kpi.id === item.kpiId)?.dimensions ?? [];
   }
   if (item.type !== 'dataField') return [];
-  const countBy = countByResultDimensions(config, item);
-  if (countBy) return countBy;
   const source = config.dataSources.find((entry) => entry.id === item.dataSourceId);
-  return source?.fieldGroups.find((group) => group.fieldIds.includes(item.fieldId))?.dimensions ?? [];
+  const original = source?.fieldGroups.find((group) => group.fieldIds.includes(item.fieldId))?.dimensions ?? [];
+  const countBy = countByResultDimensions(config, item);
+  return countBy ? [...original, ...countBy.map(dimension => ({ ...dimension, isCountBy: true as const }))] : original;
 };
+
+const sourceDimensionLabel = (config: KpiPoolConfig, item: KpiSourceItem) =>
+  [...new Set(sourceItemDimensions(config, item).map(dimension => dimension.name.trim()).filter(Boolean))].join(', ');
 
 const dimensionOptionsLabel = (dimension: DataSourceFieldDimension) =>
   dimension.options.length ? dimension.options.join(', ') : 'No options defined';
@@ -3559,7 +3564,7 @@ type SourceFieldDomain = {
 };
 
 const sourceItemFieldDomain = (config: KpiPoolConfig, item: KpiSourceItem): SourceFieldDomain | undefined => {
-  if (item.type !== 'dataField' || countByResultDimensions(config, item)) return undefined;
+  if (item.type !== 'dataField') return undefined;
   const source = config.dataSources.find((entry) => entry.id === item.dataSourceId);
   const field = source?.fields.find((entry) => entry.id === item.fieldId);
   const isDomain = field?.dataType === 'enum' || (field?.dataType === 'collection' && field.collectionItemType === 'enum');
@@ -3585,8 +3590,7 @@ const sourceItemLabel = (config: KpiPoolConfig, item: KpiSourceItem) => {
   if (item.type === 'kpi') {
     const referencedKpi = config.kpis.find((kpi) => kpi.id === item.kpiId);
     if (!referencedKpi) return 'Missing KPI';
-    const dimensionLabel = sourceItemDimensions(config, item).map((dimension) => dimension.name.trim()).filter(Boolean).join(', ');
-    return dimensionedSourceLabel(referencedKpi.name, dimensionLabel);
+    return dimensionedSourceLabel(referencedKpi.name, sourceDimensionLabel(config, item));
   }
   if (item.type === 'lookup') {
     return config.lookups.find((lookup) => lookup.id === item.lookupId)?.outputName ?? 'Missing lookup';
@@ -3596,9 +3600,8 @@ const sourceItemLabel = (config: KpiPoolConfig, item: KpiSourceItem) => {
   }
   const source = config.dataSources.find((entry) => entry.id === item.dataSourceId);
   const field = source?.fields.find((entry) => entry.id === item.fieldId);
-  const dimensionNames = sourceItemDimensions(config, item).map((dimension) => dimension.name.trim()).filter(Boolean);
   const sourceName = source ? groupedDataSourceLabel(config, source, item.transfer) : 'Missing source';
-  return `${sourceName} / ${dimensionedSourceLabel(field?.name ?? 'Missing field', dimensionNames.join(', '))}`;
+  return `${sourceName} / ${dimensionedSourceLabel(field?.name ?? 'Missing field', sourceDimensionLabel(config, item))}`;
 };
 
 const sourceItemTooltip = (config: KpiPoolConfig, item: KpiSourceItem) => {
@@ -3606,7 +3609,7 @@ const sourceItemTooltip = (config: KpiPoolConfig, item: KpiSourceItem) => {
   const fieldDomain = sourceItemFieldDomain(config, item);
   const dimensionDetails = sourceItemDimensions(config, item).map((dimension) => {
     const globalDomain = linkedDomainDefinition(config, dimension.enumId);
-    return `By ${dimension.name || 'Untitled dimension'}: ${dimensionOptionsLabel(dimension)}${globalDomain ? ` (global domain: ${globalDomain.name})` : ' (custom domain)'}`;
+    return `${dimension.isCountBy ? 'Count by' : 'By'} ${dimension.name || 'Untitled dimension'}: ${dimensionOptionsLabel(dimension)}${globalDomain ? ` (global domain: ${globalDomain.name})` : ' (custom domain)'}`;
   });
   if (item.type === 'lookup') {
     const lookup = config.lookups.find((entry) => entry.id === item.lookupId);
@@ -6803,7 +6806,7 @@ function KpiSourceGroupedSummary({
                 <span className="source-summary-group" key={dataSource.id}>
                   <span className="source-summary-heading"><Table2 size={12} aria-hidden="true" /><span>{dataSource.name}{isScenarioTable(config, dataSource) ? <> <span className="source-summary-dimension-badge">scenario</span></> : null}{sourceSpatialLabel(config, dataSource).trim() ? <> <span className="source-summary-dimension-badge">by {sourceSpatialLabel(config, dataSource).trim()}</span></> : null}</span><TableAvailabilityFlag table={dataSource} compact /></span>
                   <span className="source-summary-items">{items.map(({ source, field }) => {
-                    const dimensionLabel = sourceItemDimensions(config, source).map(dimension => dimension.name).join(', ');
+                    const dimensionLabel = sourceDimensionLabel(config, source);
                     const target = source.transfer && !sourceTransferIssue(config, source) ? source.transfer.targetNetwork : undefined;
                     return <span key={source.id} data-kpi-source-id={source.id} title={sourceItemTooltip(config, source)}
                       className={`${sourceSummaryItemClassName(source.id)} is-data-field flag-tone-${fieldFlagTone(field)}${target ? ' has-transfer' : ''}`}
@@ -7394,7 +7397,7 @@ function KpiSourceEditor({
       .find((field) => field.id === item.fieldId) : undefined;
     const fieldDomain = sourceItemFieldDomain(config, item);
     const dimensions = sourceItemDimensions(config, item);
-    const isCountBy = item.type === 'dataField' && item.transfer?.operator === 'P2L_COUNTBY' && !sourceTransferIssue(config, item);
+    const isCountBy = item.type === 'dataField' && item.transfer?.operator === 'P2L_COUNTBY';
     return (
     <div
       className={`selected-source-row ${groupedNotation ? 'is-scenario-pair' : ''} ${item.type === 'custom' ? 'is-custom' : ''} ${selectedField ? `flag-tone-${fieldFlagTone(selectedField)}` : ''} ${item.type === 'lookup' ? 'is-lookup' : ''} ${variants.some((variant) => variant.id === transientHighlightedSourceId) ? 'is-kpi-source-highlighted' : ''}`}
@@ -7411,7 +7414,7 @@ function KpiSourceEditor({
         : <div className="selected-source-term" title={sourceItemTooltip(config, item)}>
           <strong><span className="selected-source-name">{label}</span>{item.type === 'kpi' ? <SourceStatusBadge status={sourceStatus(config, [item])} compact /> : null}{unusedFlag}<FieldFlags field={selectedField} compact /></strong>
           {item.type === 'dataField' && item.transfer && !sourceTransferIssue(config, item) ? <span className="source-summary-dimension-badge">conflated to {item.transfer.targetNetwork} {config.spatialScaleDefinitions.link.name}</span> : null}
-          {fieldDomain ? <div className={`selected-source-domain ${fieldDomain.enumId ? 'is-global' : 'is-custom'}`}>
+          {fieldDomain ? <div className={`selected-source-domain ${fieldDomain.enumId ? 'is-global' : 'is-custom'}${isCountBy ? ' is-count-source' : ''}`}>
             <span>
               <b>{fieldDomain.name}</b>
               <small>{fieldDomain.options.length ? fieldDomain.options.join(', ') : 'No options defined'}</small>
@@ -7421,9 +7424,9 @@ function KpiSourceEditor({
           {dimensions.length ? <div className="selected-source-dimensions" aria-label={`Dimensions for ${label}`}>
             {dimensions.map((dimension) => {
               const globalDomain = linkedDomainDefinition(config, dimension.enumId);
-              return <div className={`selected-source-dimension ${globalDomain ? 'is-global' : 'is-custom'}`} key={dimension.id}>
+              return <div className={`selected-source-dimension ${globalDomain ? 'is-global' : 'is-custom'}`} key={`${dimension.isCountBy ? 'group' : 'source'}:${dimension.id}`}>
                 <span>
-                  <b>{isCountBy ? 'Count by' : 'by'} {dimension.name || 'Untitled dimension'}</b>
+                  <b>{dimension.isCountBy ? 'Count by' : isCountBy ? 'Source dimension ·' : 'by'} {dimension.name || 'Untitled dimension'}</b>
                   <small>{globalDomain ? `Domain ${globalDomain.name || 'Untitled domain'} · ` : ''}{dimensionOptionsLabel(dimension)}</small>
                 </span>
                 {globalDomain ? <ViewDomainButton domainId={globalDomain.id} domainName={globalDomain.name} onView={viewSourceDimensionDomain} /> : null}
@@ -7608,7 +7611,7 @@ function KpiSourceEditor({
                   <section className="selected-source-group" key={dataSource.id}>
                     <div className="selected-source-group-heading"><Table2 size={13} aria-hidden="true" /><GroupedDataSourceDisplay config={config} source={dataSource} /></div>
                     {items.map(({ source, field }) => {
-                      const dimensionLabel = sourceItemDimensions(config, source).map(dimension => dimension.name).join(', ');
+                      const dimensionLabel = sourceDimensionLabel(config, source);
                       if (source.isTransferWeight || source.isCountByField || source.isCountConditionField) return <button key={source.id} type="button" className="transfer-weight-row"
                         title="View table field" onClick={() => editSelectedSource(source)}>
                         <span>{dimensionedSourceLabel(field.name, dimensionLabel)}</span>
