@@ -93,7 +93,7 @@ import { FloatingOptionList } from './FloatingOptionList';
 import { citationFormulaOptions, kpiSymbolReplacer, sourceTransferSymbols, updateSourceTransfer } from './sourceTransferSymbols';
 import { effectiveKpiSources, transferWeightFields } from './kpiSourceDependencies';
 import {
-  areaTransferIssue, displayTransferCall, mapEquationWeight, mapTransferExpressions, reconcileLinkTransfers,
+  areaTransferIssue, displayTransferCall, mapEquationWeight, mapTransferExpressions, reconcileLinkTransfers, resolveTransferInput,
   sourceSpatialLabel, sourceTransferIssue, supportsAreaTransfer, withBasicLinkNetwork
 } from './linkTransfers';
 import { linkConfigurationIssue } from './linkConfigurationIssue';
@@ -8616,12 +8616,20 @@ const sourceFormulaTokens = (config: KpiPoolConfig, source: KpiSourceItem): Form
 
 const unusedKpiSourceIds = (config: KpiPoolConfig, kpi: KpiMetric): Set<string> => {
   const weights = transferWeightFields(kpi);
+  const transferSources = new Set<string>();
+  const resultTransfers = [kpi.displayTransfer, ...Object.values(kpi.spatialScales).map(scale => scale.areaTransfer)];
+  for (const transfer of resultTransfers) {
+    if (!transfer?.inputLatex) continue;
+    const input = resolveTransferInput(config, kpi, transfer.inputLatex);
+    if (input?.type === 'source') transferSources.add(input.sourceId);
+  }
   const formulas = [
     ...kpi.description.formulas.flatMap((group) => group.items.map((item) => item.formula)),
     ...Object.values(kpi.spatialScales).filter((scale) => !scale.isBasicUnit).map((scale) => scale.areaTransfer ? scale.areaTransfer.postExpression ?? '' : scale.formula),
     kpi.displayTransfer?.postExpression ?? ''
   ].filter((formula) => formula.trim());
   return new Set(kpi.sources.filter((source) => {
+    if (transferSources.has(source.id)) return false;
     if (source.type === 'dataField' && weights.some((weight) => weight.dataSourceId === source.dataSourceId && weight.fieldId === source.fieldId)) return false;
     return !sourceFormulaTokens(config, source).some(token => token.latex.trim() && formulas.some(formula => formulaContainsToken(formula, token)));
   }).map((source) => source.id));
@@ -9328,6 +9336,8 @@ function SpatialScaleMatrix({
   onSemanticTarget: (target: FormulaSemanticTarget) => void;
 }) {
   const normalFormulaItems = kpi.description.formulas.flatMap((group) => group.items);
+  const renderInputLatex = (latex: string) => <InteractiveFormulaPreview config={config} kpi={kpi} inline
+    item={transferExpressionItem(latex)} onSemanticTarget={onSemanticTarget} />;
   const updateScale = (scale: SpatialScaleKey, partial: Partial<KpiMetric['spatialScales'][SpatialScaleKey]>) =>
     onChange({ spatialScales: {
       ...kpi.spatialScales,
@@ -9389,10 +9399,11 @@ function SpatialScaleMatrix({
                   onClick={() => { if (!scaleValue.areaTransfer) updateScale(scale, { areaTransfer: {} }); }}>L2A operator</button>
               </div> : null}
             </div>
-            {scale === 'link' && scaleValue.applicable && scaleValue.isBasicUnit ? <DisplayTransferEditor config={config} kpi={kpi}
+            {scale === 'link' && scaleValue.applicable && scaleValue.isBasicUnit ? <DisplayTransferEditor config={config} kpi={kpi} renderInputLatex={renderInputLatex}
               onChange={(displayTransfer) => onChange({ displayTransfer, legacyOsmTransferPending: undefined })}>{expressionEditor}</DisplayTransferEditor> : null}
             {canTransfer && scaleValue.areaTransfer ? (
-              <AreaTransferEditor config={config} kpi={kpi} scale={scale} onChange={(areaTransfer) => updateScale(scale, { areaTransfer })}>{expressionEditor}</AreaTransferEditor>
+              <AreaTransferEditor config={config} kpi={kpi} scale={scale} renderInputLatex={renderInputLatex}
+                onChange={(areaTransfer) => updateScale(scale, { areaTransfer })}>{expressionEditor}</AreaTransferEditor>
             ) : scaleValue.applicable && !scaleValue.isBasicUnit ? (
               <div className="spatial-scale-formula-body">
                 <FormulaExpressionEditor
@@ -9492,7 +9503,10 @@ function ExpandedKpiEditor({
     }
     const replaceOutput = kpiSymbolReplacer(kpi, oldLeft, newLeft);
     const renameReferences = <T extends AreaTransfer | undefined,>(transfer: T): T => {
-      const updated = mapEquationWeight(transfer, expression => expression.trim() === oldLeft ? newLeft : expression);
+      let updated = mapEquationWeight(transfer, expression => expression.trim() === oldLeft ? newLeft : expression);
+      if (updated?.inputLatex?.trim() === oldLeft && resolveTransferInput(config, kpi, oldLeft)?.type === 'equation') {
+        updated = { ...updated, inputLatex: newLeft };
+      }
       if (!updated?.postExpression || updated.resultLatex?.trim() === oldLeft) return updated;
       const postExpression = replaceOutput(updated.postExpression);
       return postExpression === updated.postExpression ? updated : { ...updated, postExpression };

@@ -30,7 +30,7 @@ export const stripLegacyScenarioColor = (latex: string): string => {
 export const migrateScenarioDecoration = (value: unknown): unknown => {
   if (Array.isArray(value)) return value.map(migrateScenarioDecoration);
   if (!value || typeof value !== 'object') return value;
-  const latexKeys = new Set(['latex', 'scenarioBaseLatex', 'preferredLatex', 'formula', 'leftExpression', 'rightExpression', 'resultLatex', 'postExpression', 'term']);
+  const latexKeys = new Set(['latex', 'scenarioBaseLatex', 'preferredLatex', 'formula', 'leftExpression', 'rightExpression', 'inputLatex', 'resultLatex', 'postExpression', 'term']);
   return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key,
     typeof entry === 'string' && latexKeys.has(key) ? stripLegacyScenarioColor(entry) : migrateScenarioDecoration(entry)
   ]));

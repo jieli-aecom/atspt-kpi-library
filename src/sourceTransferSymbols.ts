@@ -1,4 +1,4 @@
-import { sourceTransferGroup, sourceTransferIssue } from './linkTransfers.js';
+import { sourceTransferGroup, sourceTransferIssue } from './sourceLinkTransfers.js';
 import { latexReplacer } from './globalDefinitions.js';
 import type { KpiDataFieldSource, KpiMetric, KpiPoolConfig, KpiSourceItem, LinkNetwork, LinkTransfer } from './types.js';
 

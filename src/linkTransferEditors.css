@@ -42,6 +42,116 @@
   font-size: 10px;
 }
 
+.transfer-input {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.transfer-input-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 5px;
+  border: 1px solid #bdcbd2;
+  border-radius: 4px;
+  background: #fff;
+  color: #395d70;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.transfer-input-trigger:hover,
+.transfer-input-trigger[aria-expanded="true"] {
+  background: #edf5f8;
+}
+
+.transfer-input-trigger:focus-visible,
+.transfer-input-search:focus-within {
+  outline: 2px solid #537e92;
+  outline-offset: -1px;
+}
+
+.transfer-input-preview {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.transfer-input-empty,
+.transfer-input-no-match {
+  color: #657783;
+  font-size: 11px;
+}
+
+.transfer-input-popup {
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  border: 1px solid var(--popup-border);
+  border-radius: 6px;
+  color: #294958;
+  text-align: left;
+}
+
+.transfer-input-search {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px;
+  margin-bottom: 3px;
+  border: 1px solid #bdcbd2;
+  border-radius: 4px;
+}
+
+.transfer-input-search input,
+.transfer-input-search input:focus {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 0;
+  border: 0;
+  outline: 0;
+  box-shadow: none;
+  font-size: 12px;
+}
+
+.transfer-input-options {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.transfer-input-options [role="option"] {
+  display: grid;
+  grid-template-columns: 13px minmax(0, 1fr);
+  align-items: center;
+  gap: 4px;
+  padding: 4px 5px;
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.transfer-input-options [role="option"]:hover,
+.transfer-input-options [role="option"].is-active {
+  background: #e6f0f4;
+}
+
+.transfer-input-options small,
+.transfer-input-no-match {
+  display: block;
+  color: #657783;
+  font-size: 10px;
+}
+
+.transfer-input-no-match {
+  padding: 5px;
+}
+
 .link-transfer-action {
   min-height: 20px;
   border: 0;

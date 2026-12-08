@@ -15,7 +15,7 @@ const compiled = ts.transpileModule(components + '\n({AreaTransferEditor, Displa
   compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React }
 }).outputText;
 const editors = runInNewContext(compiled, {
-  ...transfers, React, linkNetworks, ArrowRight: 'svg', TransferOperatorPicker: 'operator-picker'
+  ...transfers, React, linkNetworks, ArrowRight: 'svg', TransferOperatorPicker: 'operator-picker', TransferInputPicker: 'input-picker'
 });
 
 function elements(tree: any, result: any[] = []) {
@@ -53,7 +53,7 @@ function fixture() {
     const controls = nodes.find(node => node.props.weightOptions);
     const inputs = controls ? elements(controls.type(controls.props)) : [];
     return {
-      editor, network: nodes.find(node => node.type === 'select'),
+      editor, network: nodes.find(node => node.type === 'select'), input: nodes.find(node => node.type === 'input-picker'),
       operator: inputs.find(node => node.type === 'operator-picker'),
       weight: inputs.find(node => node.props.onPick)
     };
@@ -72,10 +72,13 @@ for (const group of ['L2L', 'L2A'] as const) {
     current().operator.props.onChange(op);
     assert.equal(selection()?.operator, op.id);
     Object.assign(selection()!, { resultLatex: 'R_{Link}', postExpression: '2 R_{Link}' });
+    current().input.props.onChange('trips');
+    assert.equal(selection()?.inputLatex, 'trips');
     assert.deepEqual(Array.from(current().weight.props.options, (option: any) => option.name), ['trips', 'Rhino weight']);
     const rhinoWeight = { type: 'dataField' as const, dataSourceId: 'Rhino', fieldId: 'w' };
     current().weight.props.onPick(rhinoWeight);
     assert.equal(selection()?.weight, rhinoWeight);
+    assert.equal(selection()?.inputLatex, 'trips');
     assert.equal(selection()?.resultLatex, 'R_{Link}');
     const saved = transfers.reconcileLinkTransfers(config);
     const call = area ? transfers.areaTransferCall(saved, saved.kpis[0], 'taz') : transfers.displayTransferCall(saved, saved.kpis[0]);
@@ -83,11 +86,18 @@ for (const group of ['L2L', 'L2A'] as const) {
     assert.equal(call?.arguments[3], rhinoWeight);
     current().operator.props.onChange(transfers.transferOperators.find(op => op.id === `${group}_AVG`));
     assert.equal(selection()?.postExpression, '2 R_{Link}');
+    assert.equal(selection()?.inputLatex, 'trips');
     assert.equal(selection()?.weight, undefined);
     assert.equal(current().weight, undefined);
     current().operator.props.onChange(op);
     current().weight.props.onPick({ type: 'equation', leftExpression: 'trips' });
     assert.equal(selection()?.weight?.type, 'equation');
+    current().input.props.onChange(undefined);
+    assert.equal(selection()?.inputLatex, undefined);
+    assert.equal(selection()?.weight?.type, 'equation');
+    assert.equal(selection()?.operator, op.id);
+    assert.equal(selection()?.resultLatex, 'R_{Link}');
+    assert.equal(selection()?.postExpression, '2 R_{Link}');
     if (area) assert.equal(kpi.displayTransfer, undefined);
     else assert.deepEqual(kpi.spatialScales.taz.areaTransfer, {});
   });

@@ -4,6 +4,7 @@ import { sourceTableUnit, spatialScaleKeys } from './types.js';
 import { effectiveKpiSources } from './kpiSourceDependencies.js';
 import { areaTransferCall, displayTransferCall, sourceSpatialLabel, sourceTransferCall, type TransferCall } from './linkTransfers.js';
 import { sourceTransferSymbols } from './sourceTransferSymbols.js';
+import { transferInputSourceName } from './transferInput.js';
 import JSZip from 'jszip';
 import { fieldSourceRows } from './fieldSourceSummary';
 import { traceKpiSupport } from './kpiSupport';
@@ -294,22 +295,35 @@ export const markdownToExcelRichText = (markdown: string): ExcelRichTextRun[] =>
 export const markdownToExcelText = (markdown: string) =>
   markdownToExcelRichText(markdown).map((run) => run.text).join('');
 
-function formatExcelTransfer(call: TransferCall, tables: ReadonlyMap<string, DataSource>, kpi: KpiMetric, areaName?: string): string {
+type ExcelTransferContext = { config: KpiPoolConfig; kpi: KpiMetric; tables: ReadonlyMap<string, DataSource> };
+
+function fieldName(tables: ReadonlyMap<string, DataSource>, ref: { dataSourceId: string; fieldId: string }) {
+  const table = tables.get(ref.dataSourceId);
+  const field = table?.fields.find(entry => entry.id === ref.fieldId);
+  return `${table?.name || ref.dataSourceId}.${field?.name || ref.fieldId}`;
+}
+
+function formatExcelTransferValue(value: TransferCall['arguments'][2], { config, tables, kpi }: ExcelTransferContext) {
+  if (value.type === 'kpiResult') return `Calculated KPI (${kpi.name || kpi.id})`;
+  if (value.type === 'dataField') return fieldName(tables, value);
+  if (value.type === 'equation') return `Equation (${value.latex})`;
+  const source = kpi.sources.find(entry => entry.id === value.sourceId);
+  const label = source?.type === 'dataField' ? fieldName(tables, source) : source && transferInputSourceName(config, source);
+  return `Source (${value.latex} · ${label || value.sourceId}${value.variant ? ` · ${value.variant}` : ''})`;
+}
+
+function formatExcelTransfer(call: TransferCall, context: ExcelTransferContext, areaName?: string): string {
   const [target, source, value, weight] = call.arguments;
-  const fieldName = (ref: { dataSourceId: string; fieldId: string }) => {
-    const table = tables.get(ref.dataSourceId);
-    const field = table?.fields.find(entry => entry.id === ref.fieldId);
-    return `${table?.name || ref.dataSourceId}.${field?.name || ref.fieldId}`;
-  };
+  const { tables } = context;
   const sourceArg = call.operator.startsWith('P2L_') ? `P=${tables.get(source)?.name || source}` : `S=${source}`;
-  const valueName = value.type === 'kpiResult' ? `Calculated KPI (${kpi.name || kpi.id})` : fieldName(value);
+  const valueName = formatExcelTransferValue(value, context);
   const args = [areaName === undefined ? `T=${target}` : `A=${areaName}`, sourceArg, `V=${valueName}`];
-  if (weight) args.push(`W=${weight.type === 'equation' ? `Equation (${weight.leftExpression})` : fieldName(weight)}`);
+  if (weight) args.push(`W=${weight.type === 'equation' ? `Equation (${weight.leftExpression})` : fieldName(tables, weight)}`);
   return `${call.operator}(${args.join(', ')})`;
 }
 
-function formatExcelResultTransfer(call: TransferCall, transfer: AreaTransfer, tables: ReadonlyMap<string, DataSource>, kpi: KpiMetric, areaName?: string) {
-  const operatorCall = formatExcelTransfer(call, tables, kpi, areaName);
+function formatExcelResultTransfer(call: TransferCall, transfer: AreaTransfer, context: ExcelTransferContext, areaName?: string) {
+  const operatorCall = formatExcelTransfer(call, context, areaName);
   const result = transfer.resultLatex?.trim();
   const finalExpression = transfer.postExpression?.trim();
   const binding = result ? `${result} = ${operatorCall}` : operatorCall;
@@ -391,6 +405,7 @@ export const buildKpiExcelRows = (
       return { label, status };
     });
 
+    const transferContext = { config, kpi, tables: tablesById };
     const sourceConflations = kpi.sources.flatMap(source => {
       if (source.type !== 'dataField' || !source.transfer) return [];
       const call = sourceTransferCall(config, source);
@@ -401,16 +416,16 @@ export const buildKpiExcelRows = (
       const names = symbols
         ? ` · ${symbols.original.latex} (${symbols.original.network} ${link}) → ${symbols.conflated.latex} (${symbols.conflated.network} ${link})`
         : '';
-      return [scenario + formatExcelTransfer(call, tablesById, kpi) + names];
+      return [scenario + formatExcelTransfer(call, transferContext) + names];
     });
     const displayCall = displayTransferCall(config, kpi);
     const displayConflations = displayCall && kpi.displayTransfer
-      ? [formatExcelResultTransfer(displayCall, kpi.displayTransfer, tablesById, kpi)] : [];
+      ? [formatExcelResultTransfer(displayCall, kpi.displayTransfer, transferContext)] : [];
     for (const key of spatialScaleKeys) {
       const transfer = kpi.spatialScales?.[key]?.areaTransfer;
       if (!transfer) continue;
       const call = areaTransferCall(config, kpi, key);
-      if (call) displayConflations.push(formatExcelResultTransfer(call, transfer, tablesById, kpi, config.spatialScaleDefinitions[key].name));
+      if (call) displayConflations.push(formatExcelResultTransfer(call, transfer, transferContext, config.spatialScaleDefinitions[key].name));
     }
 
     return [{

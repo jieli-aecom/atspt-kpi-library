@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ArrowRight, ChevronDown, ChevronRight, Search, X } from 'lucide-react';
 import { FloatingOptionList } from './FloatingOptionList';
 import { TransferOperatorPicker } from './TransferOperatorPicker';
+import { TransferInputPicker } from './TransferInputPicker';
 import { areaTransferIssue, displayTransferIssue, sourceTransferGroup, sourceTransferIssue, supportsAreaTransfer, transferOperators, type TransferGroup } from './linkTransfers';
 import { linkNetworks, type AreaTransfer, type DataSource, type KpiDataFieldSource, type KpiMetric, type KpiPoolConfig, type LinkTransfer, type ResultLinkTransfer, type SpatialScaleKey, type TransferWeight } from './types';
 import './linkTransferEditors.css';
@@ -186,7 +187,7 @@ export function SourceTransferEditor({ config, source, onChange }: {
   </div>;
 }
 
-function ResultTransferEditor({ config, kpi, group, target, transfer, issue, onChange, children }: {
+function ResultTransferEditor({ config, kpi, group, target, transfer, issue, onChange, renderInputLatex, children }: {
   config: KpiPoolConfig;
   kpi: KpiMetric;
   group: 'L2L' | 'L2A';
@@ -194,6 +195,7 @@ function ResultTransferEditor({ config, kpi, group, target, transfer, issue, onC
   transfer: AreaTransfer;
   issue?: string;
   onChange: (selection: AreaTransfer) => void;
+  renderInputLatex?: (latex: string) => ReactNode;
   children?: ReactNode;
 }) {
   const network = kpi.linkNetwork;
@@ -203,11 +205,13 @@ function ResultTransferEditor({ config, kpi, group, target, transfer, issue, onC
   return <div className={area ? 'spatial-scale-formula-body link-transfer-area' : 'link-transfer-display'} role="group" aria-label={area ? `${target} link-to-area transfer` : title}>
     <div className="link-transfer-heading">
       {!area && <strong>{title}</strong>}
-      <span>Calculated KPI{network ? ` on ${network} ${linkLabel}` : ''} <ArrowRight size={12} aria-label="to" /> {target}</span>
+      <TransferInputPicker config={config} kpi={kpi} inputLatex={transfer.inputLatex} renderInputLatex={renderInputLatex}
+        onChange={inputLatex => onChange({ ...transfer, inputLatex })} />
+      <span>{network ? `${network} ${linkLabel}` : ''} <ArrowRight size={12} aria-label="to" /> {target}</span>
     </div>
     <div className="link-transfer-controls">
       {network && <OperatorControls key={network} group={group} transfer={transfer}
-        onChange={selection => onChange({ ...selection, resultLatex: transfer.resultLatex, postExpression: transfer.postExpression })}
+        onChange={selection => onChange({ ...transfer, weight: undefined, ...selection })}
         weightLabel={area ? 'Aggregation weight' : 'Display weight'}
         weightPlaceholder="Search fields or equation outputs…" weightOptions={() => [
           ...formulaOptions(kpi),
@@ -219,27 +223,29 @@ function ResultTransferEditor({ config, kpi, group, target, transfer, issue, onC
   </div>;
 }
 
-export function DisplayTransferEditor({ config, kpi, onChange, children }: {
+export function DisplayTransferEditor({ config, kpi, onChange, renderInputLatex, children }: {
   config: KpiPoolConfig;
   kpi: KpiMetric;
   onChange: (transfer: ResultLinkTransfer | undefined) => void;
+  renderInputLatex?: (latex: string) => ReactNode;
   children?: ReactNode;
 }) {
   if (!kpi.spatialScales.link.applicable || !kpi.spatialScales.link.isBasicUnit || !kpi.linkNetwork || kpi.linkNetwork === 'OSM') return null;
   return <ResultTransferEditor config={config} kpi={kpi} group="L2L" target={`OSM ${config.spatialScaleDefinitions.link.name}`}
-    transfer={kpi.displayTransfer ?? {}} issue={displayTransferIssue(config, kpi)}
+    transfer={kpi.displayTransfer ?? {}} issue={displayTransferIssue(config, kpi)} renderInputLatex={renderInputLatex}
     onChange={(selection) => onChange({ targetNetwork: 'OSM', ...selection })}>{children}</ResultTransferEditor>;
 }
 
-export function AreaTransferEditor({ config, kpi, scale, onChange, children }: {
+export function AreaTransferEditor({ config, kpi, scale, onChange, renderInputLatex, children }: {
   config: KpiPoolConfig;
   kpi: KpiMetric;
   scale: SpatialScaleKey;
   onChange: (transfer: AreaTransfer) => void;
+  renderInputLatex?: (latex: string) => ReactNode;
   children?: ReactNode;
 }) {
   const transfer = kpi.spatialScales[scale].areaTransfer;
   if (!transfer || !supportsAreaTransfer(kpi, scale)) return null;
   return <ResultTransferEditor config={config} kpi={kpi} group="L2A" target={config.spatialScaleDefinitions[scale].name}
-    transfer={transfer} issue={areaTransferIssue(config, kpi, scale)} onChange={onChange}>{children}</ResultTransferEditor>;
+    transfer={transfer} issue={areaTransferIssue(config, kpi, scale)} onChange={onChange} renderInputLatex={renderInputLatex}>{children}</ResultTransferEditor>;
 }

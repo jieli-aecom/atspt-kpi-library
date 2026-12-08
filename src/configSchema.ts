@@ -87,7 +87,11 @@ const operatorSelectionSchema = z.object({
   resultLatex: z.string().optional(),
   weight: transferWeightSchema.optional()
 });
-const areaTransferSchema = operatorSelectionSchema.extend({ sourceNetwork: z.enum(linkNetworks).optional(), postExpression: z.string().optional() });
+const areaTransferSchema = operatorSelectionSchema.extend({
+  sourceNetwork: z.enum(linkNetworks).optional(),
+  inputLatex: z.string().optional(),
+  postExpression: z.string().optional()
+});
 const linkTransferSchema = operatorSelectionSchema.extend({ targetNetwork: z.enum(linkNetworks) });
 const resultLinkTransferSchema = areaTransferSchema.extend({ targetNetwork: z.enum(linkNetworks) });
 const spatialScaleSchema = z.object({
@@ -112,11 +116,14 @@ const repairLinkTransfer = (raw: unknown): LinkTransfer | undefined => {
   if (isRecord(raw) && isLinkNetwork(raw.targetNetwork)) return { targetNetwork: raw.targetNetwork, ...repairTransferSelection(raw) };
 };
 const repairAreaTransfer = (raw: Record<string, unknown>): AreaTransfer => {
-  const post = typeof raw.postExpression === 'string' ? { postExpression: raw.postExpression } : {};
+  const expressions = {
+    ...(typeof raw.inputLatex === 'string' ? { inputLatex: raw.inputLatex } : {}),
+    ...(typeof raw.postExpression === 'string' ? { postExpression: raw.postExpression } : {})
+  };
   if (raw.sourceNetwork !== undefined && !isLinkNetwork(raw.sourceNetwork)) {
-    return { ...post, ...(typeof raw.resultLatex === 'string' ? { resultLatex: raw.resultLatex } : {}) };
+    return { ...expressions, ...(typeof raw.resultLatex === 'string' ? { resultLatex: raw.resultLatex } : {}) };
   }
-  return { ...repairTransferSelection(raw), ...post, ...(isLinkNetwork(raw.sourceNetwork) ? { sourceNetwork: raw.sourceNetwork } : {}) };
+  return { ...repairTransferSelection(raw), ...expressions, ...(isLinkNetwork(raw.sourceNetwork) ? { sourceNetwork: raw.sourceNetwork } : {}) };
 };
 
 const kpiSourceItemSchema = z.discriminatedUnion('type', [

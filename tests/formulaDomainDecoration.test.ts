@@ -9,6 +9,7 @@ import { indexedScaleLatex } from '../src/globalDefinitions.ts';
 import { createBlankConfig } from '../src/configSchema.ts';
 import { kpiCatalogChangeAffectsRow } from '../src/kpiCatalogChanges.ts';
 import { transferWeightFields } from '../src/kpiSourceDependencies.ts';
+import { resolveTransferInput } from '../src/linkTransfers.ts';
 import { citationFormulaOptions } from '../src/sourceTransferSymbols.ts';
 
 // Exercise the actual renderer without mounting the application's browser UI.
@@ -19,7 +20,7 @@ const compiled = ts.transpileModule(`${renderer}
 function getDomainTokens(config, kpi) { ${domainTokens} return fieldDomainTokens; }
 ({ decorateFormulaTokens, getDomainTokens, formulaTokenTarget, spatialScaleFormulaTokens, unusedKpiSourceIds, sourceFormulaTokens });`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 const { decorateFormulaTokens, getDomainTokens, formulaTokenTarget, spatialScaleFormulaTokens, unusedKpiSourceIds, sourceFormulaTokens } = runInNewContext(compiled, {
-  transferWeightFields, citationFormulaOptions,
+  transferWeightFields, citationFormulaOptions, resolveTransferInput,
   katex, spatialScaleKeys: [], spatialScaleLabels: {}, genericSpatialUnits, spatialScaleDefinitionKeys, indexedScaleLatex,
   useMemo: (fn: () => unknown) => fn(),
   formulaFieldDomains: (config: { domains: unknown[] }) => config.domains,
@@ -302,4 +303,7 @@ test('raw and conflated link symbols share field highlighting and count as usage
   assert.equal(unusedKpiSourceIds(config, kpi).size, 0);
   kpi.displayTransfer.postExpression = '';
   assert.deepEqual([...unusedKpiSourceIds(config, kpi)], ['s']);
+  assert.equal(unusedKpiSourceIds(config, { ...kpi, displayTransfer: { inputLatex: 'g' } }).size, 0);
+  assert.equal(unusedKpiSourceIds(config, { ...kpi, spatialScales: { region: { areaTransfer: { inputLatex: 'f' } } } }).size, 0);
+  assert.deepEqual([...unusedKpiSourceIds(config, { ...kpi, displayTransfer: { inputLatex: 'unavailable' } })], ['s']);
 });

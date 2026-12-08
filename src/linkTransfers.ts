@@ -1,7 +1,14 @@
 import {
-  linkNetworks, sourceTableUnit, spatialScaleKeys, type AreaTransfer, type SpatialScaleKey, type DataSource, type KpiDataFieldSource, type KpiMetric,
-  type KpiPoolConfig, type LinkNetwork, type LinkTransfer, type TransferOperatorId, type TransferWeight
+  linkNetworks, spatialScaleKeys, type AreaTransfer, type SpatialScaleKey, type KpiDataFieldSource, type KpiMetric,
+  type KpiPoolConfig, type LinkNetwork, type TransferOperatorId, type TransferWeight
 } from './types.js';
+import { citationTransferIssue, fieldExists, operatorById, sourceTransferGroup, type TransferGroup } from './sourceLinkTransfers.js';
+import { resolveTransferInput, transferInputIssue, type ResolvedTransferInput } from './transferInput.js';
+export {
+  isLinkNetwork, isTransferOperatorId, sourceSpatialLabel, sourceTransferGroup, sourceTransferIssue, transferGroups, transferOperators,
+  type TransferGroup, type TransferOperator
+} from './sourceLinkTransfers.js';
+export { defaultTransferInputLatex, resolveTransferInput, transferInputOptions, type TransferInputOption } from './transferInput.js';
 
 /** Keep transfer weights attached to named equation outputs when the author renames them. */
 export function mapEquationWeight<T extends { weight?: TransferWeight } | undefined>(
@@ -15,59 +22,18 @@ export function mapEquationWeight<T extends { weight?: TransferWeight } | undefi
 }
 
 /** Use a token-aware replacer for notation embedded in a transfer or in its post-processing equation. */
-export function mapTransferExpressions<T extends { weight?: TransferWeight; resultLatex?: string; postExpression?: string } | undefined>(
+export function mapTransferExpressions<T extends { weight?: TransferWeight; resultLatex?: string; inputLatex?: string; postExpression?: string } | undefined>(
   transfer: T, replace: (expression: string) => string
 ): T {
   const mapped = mapEquationWeight(transfer, replace);
   if (!mapped) return mapped;
   const resultLatex = mapped.resultLatex === undefined ? undefined : replace(mapped.resultLatex);
+  const inputLatex = mapped.inputLatex === undefined ? undefined : replace(mapped.inputLatex);
   const postExpression = mapped.postExpression === undefined ? undefined : replace(mapped.postExpression);
-  if (resultLatex === mapped.resultLatex && postExpression === mapped.postExpression) return mapped;
-  return { ...mapped, ...(resultLatex !== undefined ? { resultLatex } : {}), ...(postExpression !== undefined ? { postExpression } : {}) };
+  if (resultLatex === mapped.resultLatex && inputLatex === mapped.inputLatex && postExpression === mapped.postExpression) return mapped;
+  return { ...mapped, ...(resultLatex !== undefined ? { resultLatex } : {}), ...(inputLatex !== undefined ? { inputLatex } : {}),
+    ...(postExpression !== undefined ? { postExpression } : {}) };
 }
-
-export const transferGroups = {
-  P2L: 'Point to link',
-  L2L: 'Link to link',
-  L2A: 'Link to area'
-} as const;
-export type TransferGroup = keyof typeof transferGroups;
-type Parameter = 'T' | 'P' | 'S' | 'A' | 'V' | 'W';
-
-export type TransferOperator = {
-  id: TransferOperatorId;
-  group: TransferGroup;
-  label: string;
-  requiresWeight: boolean;
-  parameters: Parameter[];
-};
-
-const statistics = {
-  SUM: 'Sum',
-  AVG: 'Average',
-  INVAVG: 'Inverse average',
-  MIN: 'Minimum',
-  MAX: 'Maximum',
-  CAT: 'Dominant category',
-  SUMW: 'Weighted sum',
-  AVGW: 'Weighted average',
-  INVAVGW: 'Weighted inverse average',
-  CATW: 'Weighted dominant category'
-} as const;
-
-/** Parameter order follows the transfer API: target, source, value and optional weight. */
-export const transferOperators: TransferOperator[] = (Object.keys(transferGroups) as TransferGroup[]).flatMap((group) =>
-  (Object.entries(statistics) as [keyof typeof statistics, string][]).flatMap(([statistic, label]) => {
-    if (group === 'P2L' && (statistic === 'INVAVG' || statistic === 'INVAVGW')) return [];
-    const requiresWeight = statistic.endsWith('W');
-    const parameters: Parameter[] = [group === 'L2A' ? 'A' : 'T', group === 'P2L' ? 'P' : 'S', 'V'];
-    if (requiresWeight) parameters.push('W');
-    return [{ id: `${group}_${statistic}` as TransferOperatorId, group, label, requiresWeight, parameters }];
-  })
-);
-const operatorById = new Map(transferOperators.map(operator => [operator.id, operator]));
-export const isLinkNetwork = (value: unknown): value is LinkNetwork => linkNetworks.some(network => network === value);
-export const isTransferOperatorId = (value: unknown): value is TransferOperatorId => operatorById.has(value as TransferOperatorId);
 
 type BasicNetworkSelection = Pick<KpiMetric, 'linkNetwork'>;
 export const resultTransferNetwork = (kpi: BasicNetworkSelection, transfer?: AreaTransfer): LinkNetwork | undefined => {
@@ -97,37 +63,6 @@ export function withBasicLinkNetwork(kpi: KpiMetric, network?: LinkNetwork): Kpi
   return { ...kpi, spatialScales, displayTransfer, legacyOsmTransferPending: undefined, linkNetwork: network };
 }
 
-type ScaleConfig = Pick<KpiPoolConfig, 'spatialScaleDefinitions'>;
-export const sourceTransferGroup = (config: ScaleConfig, table?: DataSource): 'L2L' | 'P2L' | undefined => {
-  if (table?.spatialUnit === config.spatialScaleDefinitions.link.name) return 'L2L';
-  if (table?.spatialUnit === 'Point') return 'P2L';
-  return undefined;
-};
-
-const fieldExists = (table: DataSource | undefined, weight: TransferWeight | undefined) =>
-  weight?.type === 'dataField' && table?.id === weight.dataSourceId && !!table?.fields.some(field => field.id === weight.fieldId);
-
-const citationTransferIssue = (config: ScaleConfig, table: DataSource | undefined, transfer: LinkTransfer): string | undefined => {
-  const group = sourceTransferGroup(config, table);
-  if (!group) return 'Choose a point or link source.';
-  if (group === 'L2L' && !table?.linkNetwork) return 'Choose a link network for the source table.';
-  if (group === 'L2L' && transfer.targetNetwork === table?.linkNetwork) return 'Choose a different target network.';
-  const operator = transfer.operator && operatorById.get(transfer.operator);
-  if (!operator || operator.group !== group) return `Choose a ${group} transfer operator.`;
-  if (operator.requiresWeight && !fieldExists(table, transfer.weight)) return 'Choose a weight field from the source table.';
-};
-
-export const sourceSpatialLabel = (config: ScaleConfig, table?: DataSource, transfer?: LinkTransfer): string => {
-  const unit = sourceTableUnit(table);
-  const label = sourceTransferGroup(config, table) === 'L2L' && table?.linkNetwork ? `${table.linkNetwork} ${unit}` : unit;
-  return transfer && !citationTransferIssue(config, table, transfer)
-    ? `${label} conflated to ${transfer.targetNetwork} ${config.spatialScaleDefinitions.link.name}`
-    : label;
-};
-
-export const sourceTransferIssue = (config: KpiPoolConfig, source: KpiDataFieldSource): string | undefined =>
-  source.transfer && citationTransferIssue(config, config.dataSources.find(table => table.id === source.dataSourceId), source.transfer);
-
 const resultWeightExists = (config: KpiPoolConfig, kpi: KpiMetric, network: LinkNetwork | undefined, weight?: TransferWeight): boolean => {
   if (!network) return false;
   if (weight?.type === 'equation') return !!weight.leftExpression.trim() &&
@@ -146,6 +81,7 @@ export const displayTransferIssue = (config: KpiPoolConfig, kpi: KpiMetric): str
   const operator = transfer?.operator && operatorById.get(transfer.operator);
   if (transfer?.targetNetwork !== 'OSM' || !operator || operator.group !== 'L2L') return 'Choose a link-to-link operator for OSM display.';
   if (operator.requiresWeight && !resultWeightExists(config, kpi, network, transfer.weight)) return `Choose a weight from a ${network} link table or a KPI equation.`;
+  return transferInputIssue(config, kpi, transfer.inputLatex);
 };
 
 export const supportsAreaTransfer = (kpi: BasicNetworkSelection & Pick<KpiMetric, 'spatialScales'>, scale: SpatialScaleKey): boolean => {
@@ -163,9 +99,10 @@ export const areaTransferIssue = (config: KpiPoolConfig, kpi: KpiMetric, scale: 
   const operator = transfer.operator && operatorById.get(transfer.operator);
   if (!operator || operator.group !== 'L2A') return 'Choose a link-to-area operator.';
   if (operator.requiresWeight && !resultWeightExists(config, kpi, network, transfer.weight)) return `Choose a weight from a ${network} link table or a KPI equation.`;
+  return transferInputIssue(config, kpi, transfer.inputLatex);
 };
 
-type TransferValue = Extract<TransferWeight, { type: 'dataField' }> | { type: 'kpiResult'; kpiId: string };
+type TransferValue = Extract<TransferWeight, { type: 'dataField' }> | ResolvedTransferInput;
 export type TransferCall = {
   operator: TransferOperatorId;
   arguments: [targetLayerId: string, sourceLayerId: string, value: TransferValue, weight?: TransferWeight];
@@ -203,14 +140,16 @@ export const displayTransferCall = (config: KpiPoolConfig, kpi: KpiMetric): Tran
   const network = resultTransferNetwork(kpi, kpi.displayTransfer);
   if (!kpi.displayTransfer?.operator || !kpi.spatialScales.link.applicable || !kpi.spatialScales.link.isBasicUnit ||
     !network || network === 'OSM' || displayTransferIssue(config, kpi)) return;
-  return createTransferCall(kpi.displayTransfer.operator, 'OSM', network, { type: 'kpiResult', kpiId: kpi.id }, kpi.displayTransfer.weight);
+  const value = resolveTransferInput(config, kpi, kpi.displayTransfer.inputLatex);
+  if (value) return createTransferCall(kpi.displayTransfer.operator, 'OSM', network, value, kpi.displayTransfer.weight);
 };
 
 export const areaTransferCall = (config: KpiPoolConfig, kpi: KpiMetric, scale: SpatialScaleKey): TransferCall | undefined => {
   const transfer = kpi.spatialScales[scale].areaTransfer;
   const network = resultTransferNetwork(kpi, transfer);
   if (!network || !transfer?.operator || areaTransferIssue(config, kpi, scale)) return;
-  return createTransferCall(transfer.operator, scale, network, { type: 'kpiResult', kpiId: kpi.id }, transfer.weight);
+  const value = resolveTransferInput(config, kpi, transfer.inputLatex);
+  if (value) return createTransferCall(transfer.operator, scale, network, value, transfer.weight);
 };
 
 /** Keep a selected target or operator when a weight is removed, so the author can replace it. */

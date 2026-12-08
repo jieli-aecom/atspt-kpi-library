@@ -71,6 +71,7 @@ test('v46 migrates Parcel settings and notation everywhere, retaining IDs and pr
 
 test('global renames update nested math, table units and terms, without cascading or changing prose', async () => {
   const config = fixture();
+  config.kpis[0].displayTransfer = { targetNetwork: 'OSM', inputLatex: 'x_{Cell}' };
   const next = await rewriteGlobalNotation(config, new Map([['Cell', '\\mathrm{Zone}'], ['\\max', '\\operatorname{greatest}']]), new Map([['Cell', 'Zone']]));
   const item = next.kpis[0].description.formulas[0].items[0];
   assert.equal(item.rightExpression, String.raw`\operatorname{greatest}(x_{\mathrm{Zone}_i}, x_{\mathrm{Zone}}, \mathrm{Zone}_{j,k})`);
@@ -78,6 +79,7 @@ test('global renames update nested math, table units and terms, without cascadin
   assert.equal(item.terms[0].term, String.raw`\mathrm{Zone}_i`);
   assert.equal(next.dataSources[0].spatialUnit, 'Zone');
   assert.equal(config.kpis[0].sources[0].latex, 'x_{Cell}');
+  assert.equal(next.kpis[0].displayTransfer?.inputLatex, String.raw`x_{\mathrm{Zone}}`);
   const swap = latexReplacer(new Map([['Cell', 'Link'], ['Link', 'Cell']]));
   assert.equal(swap(String.raw`Cell_i+Link+CellCount+\Cell`), String.raw`Link_i+Cell+CellCount+\Cell`);
   assert.equal(latexReplacer(new Map([['\\max', '\\min']]))(String.raw`\max(x)+\maximum+maxCount`), String.raw`\min(x)+\maximum+maxCount`);

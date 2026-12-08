@@ -5,7 +5,8 @@ import { applyConfigDeletions, mergeConcurrentConfig } from '../src/configMerge.
 import { linkConfigurationIssue } from '../src/linkConfigurationIssue.ts';
 import {
   areaTransferCall, areaTransferIssue, createTransferCall, displayTransferCall, displayTransferIssue, reconcileLinkTransfers,
-  resultTransferNetwork, sourceSpatialLabel, sourceTransferCall, sourceTransferIssue, supportsAreaTransfer, transferOperators, withBasicLinkNetwork, mapTransferExpressions
+  defaultTransferInputLatex, resolveTransferInput, resultTransferNetwork, sourceSpatialLabel, sourceTransferCall, sourceTransferIssue,
+  supportsAreaTransfer, transferInputOptions, transferOperators, withBasicLinkNetwork, mapTransferExpressions
 } from '../src/linkTransfers.ts';
 import type { DataSource, DataSourceField, KpiDataFieldSource, LinkTransfer } from '../src/types.ts';
 import { CURRENT_SCHEMA_VERSION, linkNetworks, spatialScaleKeys } from '../src/types.ts';
@@ -219,7 +220,9 @@ test('area aggregation saves a weighted transfer alongside its equation and vali
   kpi.description.formulas = [{ name: 'Weights', items: [{
     tag: '', leftExpression: weight.leftExpression, rightExpression: '1', formula: weight.leftExpression + '=1', generalExplanation: '', terms: []
   }] }];
-  assert.deepEqual(areaTransferCall(config, kpi, 'region')?.arguments, ['region', 'Rhino', { type: 'kpiResult', kpiId: kpi.id }, weight]);
+  assert.deepEqual(areaTransferCall(config, kpi, 'region')?.arguments, ['region', 'Rhino', {
+    type: 'equation', kpiId: kpi.id, groupIndex: 0, itemIndex: 0, latex: 'W_{Link}'
+  }, weight]);
   const restored = repairConfig(JSON.parse(JSON.stringify(prepareForExport(config)))).config;
   const region = restored.kpis[0].spatialScales.region;
   assert.deepEqual(region, settings);
@@ -338,7 +341,9 @@ test('display weights are KPI equation outputs or fields from a matching link ne
   }] }];
   kpi.displayTransfer.weight = { type: 'equation', leftExpression: 'W_{Link}' };
   assert.equal(displayTransferIssue(config, kpi), undefined);
-  assert.deepEqual(displayTransferCall(config, kpi)?.arguments, ['OSM', 'Rhino', { type: 'kpiResult', kpiId: kpi.id }, kpi.displayTransfer.weight]);
+  assert.deepEqual(displayTransferCall(config, kpi)?.arguments, ['OSM', 'Rhino', {
+    type: 'equation', kpiId: kpi.id, groupIndex: 0, itemIndex: 0, latex: 'W_{Link}'
+  }, kpi.displayTransfer.weight]);
   const roundTrip = repairConfig(JSON.parse(JSON.stringify(prepareForExport(config)))).config;
   assert.deepEqual(roundTrip.kpis[0].displayTransfer, kpi.displayTransfer);
   kpi.description.formulas = [];
@@ -346,6 +351,63 @@ test('display weights are KPI equation outputs or fields from a matching link ne
   kpi.linkNetwork = 'OSM';
   assert.equal(displayTransferIssue(config, kpi), undefined);
   assert.equal(reconcileLinkTransfers(config).kpis[0].displayTransfer, undefined);
+});
+
+test('default input follows the last authored equation across groups, including duplicate or untagged left sides', () => {
+  const { config, kpi } = fixture();
+  const blank = { tag: '', formula: '', leftExpression: '', rightExpression: '', generalExplanation: '', terms: [] };
+  const eq = { ...blank, formula: 'x = 1', leftExpression: 'x', rightExpression: '1' };
+  kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_SUM' };
+  kpi.description.formulas = [{ name: 'First', items: [eq] }, { name: 'Final', items: [eq, blank] }];
+  assert.equal(defaultTransferInputLatex(kpi), 'x');
+  assert.deepEqual(displayTransferCall(config, kpi)?.arguments[2], { type: 'equation', kpiId: kpi.id, groupIndex: 1, itemIndex: 0, latex: 'x' });
+  kpi.displayTransfer.inputLatex = 'x';
+  assert.match(displayTransferIssue(config, kpi)!, /Several/);
+  assert.equal(displayTransferCall(config, kpi), undefined);
+  delete kpi.displayTransfer.inputLatex;
+  kpi.description.formulas[1].items[1] = { ...blank, rightExpression: '2', formula: '2' };
+  assert.match(displayTransferIssue(config, kpi)!, /last equation/);
+  assert.equal(defaultTransferInputLatex(kpi), undefined);
+  kpi.description.formulas = [{ name: '', items: [blank] }];
+  assert.deepEqual(resolveTransferInput(config, kpi), { type: 'kpiResult', kpiId: kpi.id });
+});
+
+test('spatial V binds a selected equation, original or conflated field symbol, or another cited source kind', () => {
+  const { config, kpi, value } = fixture();
+  const src = citation(value, { targetNetwork: 'TMC', operator: 'L2L_MAX', resultLatex: 'target_v' });
+  const custom = { id: 'extra', type: 'custom' as const, name: 'Adjustment', latex: 'c' };
+  kpi.sources = [src, custom];
+  config.variables = [{ id: 'var', name: 'Trips', unit: '', explanation: '', defaultValue: '1' }];
+  config.lookups = [{ id: 'look', outputName: 'Fare', outputExplanation: '', outputValueType: 'number', outputOptions: [], text: '', inputs: [] }];
+  const prerequisite = { ...createBlankKpi(), name: 'Reference KPI' };
+  config.kpis.push(prerequisite);
+  kpi.sources.push({ type: 'variable', id: 'variable-citation', variableId: 'var', latex: 'n' },
+    { type: 'lookup', id: 'lookup-citation', lookupId: 'look', latex: 'f(x)' },
+    { type: 'kpi', id: 'kpi-citation', kpiId: prerequisite.id, latex: 'k' });
+  kpi.description.formulas = [{ name: 'Stage', items: [
+    { tag: '', formula: 'y = 1', leftExpression: 'y', rightExpression: '1', terms: [], generalExplanation: '' },
+    { tag: 'Last', formula: 'z = y', leftExpression: 'z', rightExpression: 'y', terms: [], generalExplanation: '' }
+  ] }];
+  kpi.spatialScales.region.applicable = true;
+  kpi.spatialScales.region.areaTransfer = { operator: 'L2A_MIN', inputLatex: 'target_v' };
+  kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_MAX', inputLatex: ' y ' };
+  assert.deepEqual(transferInputOptions(config, kpi).map(o => o.latex), ['v', 'target_v', 'c', 'n', 'f(x)', 'k', 'y', 'z']);
+  assert.deepEqual(displayTransferCall(config, kpi)?.arguments[2], { type: 'equation', kpiId: kpi.id, groupIndex: 0, itemIndex: 0, latex: 'y' });
+  assert.deepEqual(areaTransferCall(config, kpi, 'region')?.arguments[2], { type: 'source', kpiId: kpi.id, sourceId: src.id, latex: 'target_v', variant: 'conflated' });
+  assert.deepEqual(resolveTransferInput(config, kpi, 'v'), { type: 'source', kpiId: kpi.id, sourceId: src.id, latex: 'v', variant: 'original' });
+  for (const source of kpi.sources.slice(1)) assert.deepEqual(resolveTransferInput(config, kpi, source.latex), {
+    type: 'source', kpiId: kpi.id, sourceId: source.id, latex: source.latex
+  });
+  assert.deepEqual(sourceTransferCall(config, src)?.arguments[2], { type: 'dataField', dataSourceId: value.id, fieldId: 'v' });
+  src.transfer!.resultLatex = 'renamed';
+  assert.equal(resolveTransferInput(config, kpi, 'target_v'), undefined);
+  assert.match(linkConfigurationIssue(config)!, /Region aggregation.*transfer input/);
+  assert.equal(areaTransferCall(config, kpi, 'region'), undefined);
+  const restored = repairConfig(JSON.parse(JSON.stringify(prepareForExport(config)))).config;
+  assert.equal(restored.kpis[0].displayTransfer?.inputLatex, ' y ');
+  assert.equal(restored.kpis[0].spatialScales.region.areaTransfer?.inputLatex, 'target_v');
+  assert.deepEqual(mapTransferExpressions(kpi.spatialScales.region.areaTransfer, text => text.replace('target_v', 'renamed')),
+    { operator: 'L2A_MIN', inputLatex: 'renamed' });
 });
 
 test('table deletions and concurrent edits retain the weighted operator and remove stale W references', () => {

@@ -53,11 +53,13 @@ test('scenario changes update original and conflated references, including optio
   const fields = paired.sources as KpiDataFieldSource[];
   assert.deepEqual(fields.map(f => f.transfer?.resultLatex), ['q_{Link, Before}', 'q_{Link, After}']);
   const expression = fields[0].latex + '+' + fields[1].transfer!.resultLatex;
-  paired.displayTransfer = { targetNetwork: 'OSM', postExpression: expression };
-  paired.spatialScales.taz.areaTransfer = { postExpression: expression };
+  paired.displayTransfer = { targetNetwork: 'OSM', inputLatex: fields[1].transfer!.resultLatex, postExpression: expression };
+  paired.spatialScales.taz.areaTransfer = { inputLatex: fields[0].latex, postExpression: expression };
   paired.description.formulas = [{ name: '', items: [{ formula: 'R = ' + expression, tag: 'R', leftExpression: 'R', rightExpression: expression, generalExplanation: '', terms: [] }] }];
   const renamed = reconcileKpiScenarios(config, { ...paired, scenarioNames: ['Existing', 'Build'] });
   const expected = scenarioLatex('v', 'Existing') + '+q_{Link, Build}';
+  assert.equal(renamed.displayTransfer?.inputLatex, 'q_{Link, Build}');
+  assert.equal(renamed.spatialScales.taz.areaTransfer?.inputLatex, scenarioLatex('v', 'Existing'));
   assert.equal(renamed.displayTransfer?.postExpression, expected);
   assert.equal(renamed.spatialScales.taz.areaTransfer?.postExpression, expected);
   assert.equal(renamed.description.formulas[0].items[0].rightExpression, expected);

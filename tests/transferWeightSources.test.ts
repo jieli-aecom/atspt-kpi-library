@@ -202,7 +202,7 @@ test('Excel display conflation includes a selected equation result and leaves mi
   const osm = { ...legacy, id: 'osm', linkNetwork: 'OSM' as const };
   config.kpis = [kpi, migrated, osm, dependent].map((entry, index) => ({ ...entry, displayNumber: index + 1 }));
   const sheet = await conflationSheet(config, ['displayConflation']);
-  assert.equal(cellText(sheet, 'A4'), 'L2L_INVAVGW(T=OSM, S=TDM, V=Calculated KPI (Network speed), W=Equation (x_{Link}))');
+  assert.equal(cellText(sheet, 'A4'), 'L2L_INVAVGW(T=OSM, S=TDM, V=Equation (x_{Link}), W=Equation (x_{Link}))');
   for (const address of ['A5', 'A6', 'A7']) assert.equal(cellText(sheet, address), '');
 });
 
@@ -224,14 +224,14 @@ test('area display transfers export in scale order using the basic network and c
 
   const sheet = await conflationSheet(config, ['displayConflation']);
   assert.deepEqual(cellText(sheet, 'A4').split('\n'), [
-    'L2L_INVAVGW(T=OSM, S=TDM, V=Calculated KPI (Network speed), W=model.travel)',
-    'L2A_AVGW(A=Analysis district, S=TDM, V=Calculated KPI (Network speed), W=model.passengers)',
-    'L2A_INVAVGW(A=Region, S=TDM, V=Calculated KPI (Network speed), W=Equation (trips_{Link}))'
+    'L2L_INVAVGW(T=OSM, S=TDM, V=Equation (trips_{Link}), W=model.travel)',
+    'L2A_AVGW(A=Analysis district, S=TDM, V=Equation (trips_{Link}), W=model.passengers)',
+    'L2A_INVAVGW(A=Region, S=TDM, V=Equation (trips_{Link}), W=Equation (trips_{Link}))'
   ]);
   const scales = JSON.parse(JSON.stringify(buildSystematicJsonExport(config, [kpi]))).KPIs[0]['Spatial Scales'];
   assert.deepEqual(scales.taz, {
     applicable: true, isBasicUnit: false, areaTransfer: { operator: 'L2A_AVGW', weight: fieldWeight, call: {
-      operator: 'L2A_AVGW', arguments: ['taz', 'TDM', { type: 'kpiResult', kpiId: kpi.id }, fieldWeight]
+      operator: 'L2A_AVGW', arguments: ['taz', 'TDM', { type: 'equation', kpiId: kpi.id, groupIndex: 0, itemIndex: 0, latex: lhs }, fieldWeight]
     } }
   });
   assert.deepEqual(scales.corridor, equation);
@@ -307,4 +307,47 @@ test('Excel and JSON retain the named result and final expression of each spatia
   assert.equal(await exportCell(), 's_{TAZ} = L2A_SUM(A=TAZ, S=OSM, V=Calculated KPI (Network speed))\nFinal expression: s_{TAZ}/100');
   assert.deepEqual(native.Source.map((item) => item.fieldId), ['speed', 'count']);
   assert.deepEqual(traceKpiSupport(config, weight('model', 'travel')), []);
+});
+
+test('result transfer exports bind the chosen equation or source symbol independently of the weight', async () => {
+  const { config } = fixture();
+  const metric = config.kpis[0];
+  const citation = metric.sources[0] as KpiDataFieldSource;
+  citation.transfer!.resultLatex = 'v_{TDM}';
+  const lhs = (latex: string) => ({
+    tag: '', leftExpression: latex, rightExpression: '1', formula: latex + ' = 1', terms: [], generalExplanation: ''
+  });
+  metric.description.formulas = [{ name: 'Model', items: [lhs('n'), lhs('last')] }];
+  const display = metric.displayTransfer!;
+  const area = metric.spatialScales.taz.areaTransfer = { operator: 'L2A_SUM', inputLatex: 'n' };
+  metric.spatialScales.taz.applicable = true;
+  config.kpis = [metric];
+  const cell = async () => cellText(await conflationSheet(config, ['displayConflation']), 'A4');
+  const report = () => JSON.parse(JSON.stringify(buildSystematicJsonExport(config, [metric]))).KPIs[0];
+  const equation = (latex: string, itemIndex: number) => ({ type: 'equation', kpiId: metric.id, groupIndex: 0, itemIndex, latex });
+  const source = (latex: string, variant: string) => ({ type: 'source', kpiId: metric.id, sourceId: citation.id, latex, variant });
+
+  const initial = report();
+  assert.deepEqual(initial.DisplayTransfer.call.arguments[2], equation('last', 1));
+  assert.deepEqual(initial['Spatial Scales'].taz.areaTransfer.call.arguments[2], equation('n', 0));
+  assert.match(await cell(), /V=Equation \(last\), W=model\.travel\).*\n.*V=Equation \(n\)/);
+
+  display.inputLatex = 'v_{TDM}';
+  area.inputLatex = 'v';
+  const cited = report();
+  assert.deepEqual(cited.DisplayTransfer.call.arguments[2], source('v_{TDM}', 'conflated'));
+  assert.deepEqual(cited['Spatial Scales'].taz.areaTransfer.call.arguments[2], source('v', 'original'));
+  assert.deepEqual((await cell()).split('\n'), [
+    'L2L_INVAVGW(T=OSM, S=TDM, V=Source (v_{TDM} · observations.speed · conflated), W=model.travel)',
+    'L2A_SUM(A=TAZ, S=TDM, V=Source (v · observations.speed · original))'
+  ]);
+
+  display.inputLatex = 'not_available';
+  const stale = report();
+  assert.equal(stale.DisplayTransfer.inputLatex, 'not_available');
+  assert.equal(stale.DisplayTransfer.call, undefined);
+  assert.match(await cell(), /^L2A_SUM\(/);
+  delete display.inputLatex;
+  metric.description.formulas[0].items.push(lhs('newLast'));
+  assert.deepEqual(report().DisplayTransfer.call.arguments[2], equation('newLast', 2));
 });

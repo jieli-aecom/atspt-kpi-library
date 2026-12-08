@@ -2587,9 +2587,12 @@ h1 {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  white-space: nowrap;
   color: #425c68;
   font-size: 11px;
 }
+
+.basic-link-network select { width: auto; }
 
 .formula-items-heading small {
   color: #53636d;

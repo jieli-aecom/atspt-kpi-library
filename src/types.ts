@@ -26,7 +26,7 @@ export type SpatialUnit = string;
 export const isSpatialUnit = (value: unknown): value is SpatialUnit =>
   typeof value === 'string';
 
-export const CURRENT_SCHEMA_VERSION = 62 as const;
+export const CURRENT_SCHEMA_VERSION = 63 as const;
 
 export const linkNetworks = ['TDM', 'TMC', 'Rhino', 'OSM'] as const;
 export type LinkNetwork = typeof linkNetworks[number];
@@ -46,7 +46,7 @@ export type LinkTransfer = {
   weight?: TransferWeight;
 };
 /** Existing configurations may explicitly identify the basic link network. */
-export type ResultLinkTransfer = LinkTransfer & { sourceNetwork?: LinkNetwork; postExpression?: string };
+export type ResultLinkTransfer = LinkTransfer & { sourceNetwork?: LinkNetwork; inputLatex?: string; postExpression?: string };
 /** The selected aggregation scale supplies the target area layer. */
 export type AreaTransfer = Omit<ResultLinkTransfer, 'targetNetwork'>;
 
