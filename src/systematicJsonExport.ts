@@ -5,9 +5,20 @@ import {
   type KpiPoolConfig
 } from './types';
 import { effectiveKpiSources } from './kpiSourceDependencies.js';
-import { areaTransferCall, displayTransferCall, sourceTransferCall, supportsAreaTransfer, transferGroups, transferOperators } from './linkTransfers.js';
+import { areaTransferCall, basicLinkNetworks, displayTransferCall, sourceTransferCall, supportsAreaTransfer, transferGroups, transferOperators } from './linkTransfers.js';
 
 const unique = (values: string[]) => [...new Set(values)];
+
+function exportBasicLinks(config: KpiPoolConfig, kpi: KpiMetric) {
+  const networks = basicLinkNetworks(kpi);
+  return {
+    ...(networks.length === 1 ? { LinkNetwork: networks[0] } : {}),
+    ...(networks.length > 1 ? { LinkNetworks: networks } : {}),
+    ...(kpi.displayTransfer && !networks.includes('OSM') ? {
+      DisplayTransfer: { ...kpi.displayTransfer, call: displayTransferCall(config, kpi) }
+    } : {})
+  };
+}
 
 export const buildSystematicJsonExport = (config: KpiPoolConfig, kpis: readonly KpiMetric[]) => {
   const dataSourceGroupBySourceId = new Map(config.dataSourceGroups.flatMap((group) =>
@@ -39,8 +50,7 @@ export const buildSystematicJsonExport = (config: KpiPoolConfig, kpis: readonly 
       ScenarioNames: kpi.scenarioNames,
       Note: kpi.note,
       Labels: kpi.noteLabels.map((id) => config.noteLabels.find((label) => label.id === id)?.name ?? id),
-      ...(kpi.linkNetwork ? { LinkNetwork: kpi.linkNetwork } : {}),
-      ...(kpi.displayTransfer ? { DisplayTransfer: { ...kpi.displayTransfer, call: displayTransferCall(config, kpi) } } : {}),
+      ...exportBasicLinks(config, kpi),
       Source: effectiveKpiSources(kpi).map((source) => {
         if (source.type !== 'dataField') return source;
         const group = dataSourceGroupBySourceId.get(source.dataSourceId);

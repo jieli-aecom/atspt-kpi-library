@@ -57,6 +57,53 @@ const operatorById = new Map(transferOperators.map(operator => [operator.id, ope
 export const isLinkNetwork = (value: unknown): value is LinkNetwork => linkNetworks.some(network => network === value);
 export const isTransferOperatorId = (value: unknown): value is TransferOperatorId => operatorById.has(value as TransferOperatorId);
 
+type BasicNetworkSelection = Pick<KpiMetric, 'linkNetwork' | 'linkNetworks'>;
+export const basicLinkNetworks = ({ linkNetwork, linkNetworks: selected }: BasicNetworkSelection): LinkNetwork[] =>
+  selected ? linkNetworks.filter(network => selected.includes(network)) : linkNetwork ? [linkNetwork] : [];
+
+export const resultTransferNetwork = (kpi: BasicNetworkSelection, transfer?: AreaTransfer): LinkNetwork | undefined => {
+  const networks = basicLinkNetworks(kpi);
+  if (transfer?.sourceNetwork) return networks.includes(transfer.sourceNetwork) ? transfer.sourceNetwork : undefined;
+  return networks.length === 1 ? networks[0] : undefined;
+};
+
+const sameNetworks = (first: LinkNetwork[], second: LinkNetwork[]) =>
+  first.length === second.length && first.every((network, index) => network === second[index]);
+
+/** Keep a call bound to its original source when editing the set of calculated networks. */
+function retainResultSource<T extends AreaTransfer>(transfer: T, previous: LinkNetwork | undefined, networks: LinkNetwork[]): T {
+  const source = transfer.sourceNetwork ?? previous;
+  if (!source) return transfer;
+  if (!networks.includes(source)) {
+    const next = { ...transfer };
+    delete next.sourceNetwork;
+    delete next.operator;
+    delete next.weight;
+    return next;
+  }
+  if (networks.length > 1 && !transfer.sourceNetwork) return { ...transfer, sourceNetwork: source };
+  return transfer;
+}
+
+export function withBasicLinkNetworks(kpi: KpiMetric, selection: readonly LinkNetwork[]): KpiMetric {
+  const networks = linkNetworks.filter(network => selection.includes(network));
+  if (sameNetworks(basicLinkNetworks(kpi), networks)) return kpi;
+  const previous = resultTransferNetwork(kpi);
+  const display = kpi.displayTransfer;
+  const displayTransfer = display && networks.length && !networks.includes('OSM')
+    ? retainResultSource(display, previous, networks) : undefined;
+  let spatialScales = kpi.spatialScales;
+  for (const scale of spatialScaleKeys) {
+    const settings = spatialScales[scale];
+    if (!settings.areaTransfer) continue;
+    const updated = networks.length ? retainResultSource(settings.areaTransfer, previous, networks) : undefined;
+    if (updated === settings.areaTransfer) continue;
+    spatialScales = { ...spatialScales, [scale]: { ...settings, areaTransfer: updated } };
+  }
+  return { ...kpi, spatialScales, displayTransfer, legacyOsmTransferPending: undefined,
+    linkNetwork: networks.length === 1 ? networks[0] : undefined, linkNetworks: networks.length > 1 ? networks : undefined };
+}
+
 type ScaleConfig = Pick<KpiPoolConfig, 'spatialScaleDefinitions'>;
 export const sourceTransferGroup = (config: ScaleConfig, table?: DataSource): 'L2L' | 'P2L' | undefined => {
   if (table?.spatialUnit === config.spatialScaleDefinitions.link.name) return 'L2L';
@@ -88,36 +135,42 @@ export const sourceSpatialLabel = (config: ScaleConfig, table?: DataSource, tran
 export const sourceTransferIssue = (config: KpiPoolConfig, source: KpiDataFieldSource): string | undefined =>
   source.transfer && citationTransferIssue(config, config.dataSources.find(table => table.id === source.dataSourceId), source.transfer);
 
-const resultWeightExists = (config: KpiPoolConfig, kpi: KpiMetric, weight?: TransferWeight): boolean => {
+const resultWeightExists = (config: KpiPoolConfig, kpi: KpiMetric, network: LinkNetwork | undefined, weight?: TransferWeight): boolean => {
+  if (!network) return false;
   if (weight?.type === 'equation') return !!weight.leftExpression.trim() &&
     kpi.description.formulas.some(group => group.items.some(item => item.leftExpression.trim() === weight.leftExpression.trim()));
   if (weight?.type !== 'dataField') return false;
   const table = config.dataSources.find(table => table.id === weight.dataSourceId);
-  return sourceTransferGroup(config, table) === 'L2L' && table?.linkNetwork === kpi.linkNetwork && fieldExists(table, weight);
+  return sourceTransferGroup(config, table) === 'L2L' && table?.linkNetwork === network && fieldExists(table, weight);
 };
 
 export const displayTransferIssue = (config: KpiPoolConfig, kpi: KpiMetric): string | undefined => {
-  if (!kpi.spatialScales.link.applicable || !kpi.spatialScales.link.isBasicUnit || kpi.linkNetwork === 'OSM') return;
-  if (!kpi.linkNetwork) return 'Choose the basic link network.';
+  const networks = basicLinkNetworks(kpi);
+  if (!kpi.spatialScales.link.applicable || !kpi.spatialScales.link.isBasicUnit || networks.includes('OSM')) return;
+  if (!networks.length) return 'Choose the basic link network.';
   const transfer = kpi.displayTransfer;
+  const network = resultTransferNetwork(kpi, transfer);
+  if (!network) return 'Choose a source network for OSM display.';
   const operator = transfer?.operator && operatorById.get(transfer.operator);
   if (transfer?.targetNetwork !== 'OSM' || !operator || operator.group !== 'L2L') return 'Choose a link-to-link operator for OSM display.';
-  if (operator.requiresWeight && !resultWeightExists(config, kpi, transfer.weight)) return `Choose a weight from a ${kpi.linkNetwork} link table or a KPI equation.`;
+  if (operator.requiresWeight && !resultWeightExists(config, kpi, network, transfer.weight)) return `Choose a weight from a ${network} link table or a KPI equation.`;
 };
 
-export const supportsAreaTransfer = (kpi: Pick<KpiMetric, 'spatialScales' | 'linkNetwork'>, scale: SpatialScaleKey): boolean => {
+export const supportsAreaTransfer = (kpi: BasicNetworkSelection & Pick<KpiMetric, 'spatialScales'>, scale: SpatialScaleKey): boolean => {
   const target = kpi.spatialScales[scale];
   const link = kpi.spatialScales.link;
-  return scale !== 'link' && target.applicable && !target.isBasicUnit && link.applicable && link.isBasicUnit && !!kpi.linkNetwork;
+  return scale !== 'link' && target.applicable && !target.isBasicUnit && link.applicable && link.isBasicUnit && basicLinkNetworks(kpi).length > 0;
 };
 
 export const areaTransferIssue = (config: KpiPoolConfig, kpi: KpiMetric, scale: SpatialScaleKey): string | undefined => {
   const transfer = kpi.spatialScales[scale].areaTransfer;
   if (!transfer) return;
   if (!supportsAreaTransfer(kpi, scale)) return 'Choose an applicable area scale and a basic link network.';
+  const network = resultTransferNetwork(kpi, transfer);
+  if (!network) return 'Choose a source network for area aggregation.';
   const operator = transfer.operator && operatorById.get(transfer.operator);
   if (!operator || operator.group !== 'L2A') return 'Choose a link-to-area operator.';
-  if (operator.requiresWeight && !resultWeightExists(config, kpi, transfer.weight)) return `Choose a weight from a ${kpi.linkNetwork} link table or a KPI equation.`;
+  if (operator.requiresWeight && !resultWeightExists(config, kpi, network, transfer.weight)) return `Choose a weight from a ${network} link table or a KPI equation.`;
 };
 
 type TransferValue = Extract<TransferWeight, { type: 'dataField' }> | { type: 'kpiResult'; kpiId: string };
@@ -155,15 +208,17 @@ export const sourceTransferCall = (config: KpiPoolConfig, source: KpiDataFieldSo
 };
 
 export const displayTransferCall = (config: KpiPoolConfig, kpi: KpiMetric): TransferCall | undefined => {
+  const network = resultTransferNetwork(kpi, kpi.displayTransfer);
   if (!kpi.displayTransfer?.operator || !kpi.spatialScales.link.applicable || !kpi.spatialScales.link.isBasicUnit ||
-    !kpi.linkNetwork || kpi.linkNetwork === 'OSM' || displayTransferIssue(config, kpi)) return;
-  return createTransferCall(kpi.displayTransfer.operator, 'OSM', kpi.linkNetwork, { type: 'kpiResult', kpiId: kpi.id }, kpi.displayTransfer.weight);
+    !network || basicLinkNetworks(kpi).includes('OSM') || displayTransferIssue(config, kpi)) return;
+  return createTransferCall(kpi.displayTransfer.operator, 'OSM', network, { type: 'kpiResult', kpiId: kpi.id }, kpi.displayTransfer.weight);
 };
 
 export const areaTransferCall = (config: KpiPoolConfig, kpi: KpiMetric, scale: SpatialScaleKey): TransferCall | undefined => {
   const transfer = kpi.spatialScales[scale].areaTransfer;
-  if (!kpi.linkNetwork || !transfer?.operator || areaTransferIssue(config, kpi, scale)) return;
-  return createTransferCall(transfer.operator, scale, kpi.linkNetwork, { type: 'kpiResult', kpiId: kpi.id }, transfer.weight);
+  const network = resultTransferNetwork(kpi, transfer);
+  if (!network || !transfer?.operator || areaTransferIssue(config, kpi, scale)) return;
+  return createTransferCall(transfer.operator, scale, network, { type: 'kpiResult', kpiId: kpi.id }, transfer.weight);
 };
 
 /** Keep a selected target or operator when a weight is removed, so the author can replace it. */
@@ -184,6 +239,12 @@ const reconcileTransfer = <T extends AreaTransfer>(transfer: T, group: TransferG
   return transfer;
 };
 
+function reconcileResultTransfer<T extends AreaTransfer>(config: KpiPoolConfig, kpi: KpiMetric, transfer: T, group: 'L2L' | 'L2A', networks: LinkNetwork[]): T {
+  const selection = retainResultSource(transfer, undefined, networks);
+  const network = resultTransferNetwork(kpi, selection);
+  return reconcileTransfer(selection, group, resultWeightExists(config, kpi, network, selection.weight));
+}
+
 /** Imports, library edits, and merges may change the layers or fields a transfer references. */
 export const reconcileLinkTransfers = (config: KpiPoolConfig): KpiPoolConfig => {
   const tables = new Map(config.dataSources.map(table => [table.id, table]));
@@ -195,17 +256,21 @@ export const reconcileLinkTransfers = (config: KpiPoolConfig): KpiPoolConfig => 
   const kpis = config.kpis.map(kpi => {
     let next = kpi;
     const basic = kpi.spatialScales.link.applicable && kpi.spatialScales.link.isBasicUnit;
-    if (!basic && next.linkNetwork !== undefined) {
-      const { linkNetwork, ...rest } = next;
-      next = rest;
+    const networks = basic ? basicLinkNetworks(kpi) : [];
+    const single = networks.length === 1 ? networks[0] : undefined;
+    const listMatches = networks.length > 1
+      ? !!kpi.linkNetworks && sameNetworks(kpi.linkNetworks, networks) : kpi.linkNetworks === undefined;
+    if (kpi.linkNetwork !== single || !listMatches) {
+      const { linkNetwork, linkNetworks, ...rest } = next;
+      next = { ...rest, ...(single ? { linkNetwork: single } : {}), ...(networks.length > 1 ? { linkNetworks: networks } : {}) };
     }
     const display = kpi.displayTransfer;
     if (display) {
-      if (!basic || !kpi.linkNetwork || kpi.linkNetwork === 'OSM' || display.targetNetwork !== 'OSM') {
+      if (!networks.length || networks.includes('OSM') || display.targetNetwork !== 'OSM') {
         const { displayTransfer, ...rest } = next;
         next = rest;
       } else {
-        const updated = reconcileTransfer(display, 'L2L', resultWeightExists(config, kpi, display.weight));
+        const updated = reconcileResultTransfer(config, next, display, 'L2L', networks);
         if (updated !== display) next = { ...next, displayTransfer: updated };
       }
     }
@@ -218,7 +283,7 @@ export const reconcileLinkTransfers = (config: KpiPoolConfig): KpiPoolConfig => 
       const transfer = settings.areaTransfer;
       if (!transfer) continue;
       const updated = supportsAreaTransfer(next, scale)
-        ? reconcileTransfer(transfer, 'L2A', resultWeightExists(config, next, transfer.weight))
+        ? reconcileResultTransfer(config, next, transfer, 'L2A', networks)
         : undefined;
       if (updated === transfer) continue;
       const { areaTransfer, ...preserved } = settings;

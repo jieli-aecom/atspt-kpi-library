@@ -81,11 +81,13 @@ const transferWeightSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('dataField'), dataSourceId: z.string().min(1), fieldId: z.string().min(1) }),
   z.object({ type: z.literal('equation'), leftExpression: z.string().trim().min(1) })
 ]);
-const areaTransferSchema = z.object({
+const operatorSelectionSchema = z.object({
   operator: z.custom<TransferOperatorId>(isTransferOperatorId).optional(),
   weight: transferWeightSchema.optional()
 });
-const linkTransferSchema = areaTransferSchema.extend({ targetNetwork: z.enum(linkNetworks) });
+const areaTransferSchema = operatorSelectionSchema.extend({ sourceNetwork: z.enum(linkNetworks).optional() });
+const linkTransferSchema = operatorSelectionSchema.extend({ targetNetwork: z.enum(linkNetworks) });
+const resultLinkTransferSchema = areaTransferSchema.extend({ targetNetwork: z.enum(linkNetworks) });
 const spatialScaleSchema = z.object({
   applicable: z.boolean(),
   isBasicUnit: z.boolean(),
@@ -105,6 +107,10 @@ const repairTransferSelection = (raw: Record<string, unknown>): AreaTransfer => 
 };
 const repairLinkTransfer = (raw: unknown): LinkTransfer | undefined => {
   if (isRecord(raw) && isLinkNetwork(raw.targetNetwork)) return { targetNetwork: raw.targetNetwork, ...repairTransferSelection(raw) };
+};
+const repairAreaTransfer = (raw: Record<string, unknown>): AreaTransfer => {
+  if (raw.sourceNetwork !== undefined && !isLinkNetwork(raw.sourceNetwork)) return {};
+  return { ...repairTransferSelection(raw), ...(isLinkNetwork(raw.sourceNetwork) ? { sourceNetwork: raw.sourceNetwork } : {}) };
 };
 
 const kpiSourceItemSchema = z.discriminatedUnion('type', [
@@ -289,7 +295,8 @@ const defaultFocusSchema = z.object({
 
 const kpiSchema = z.object({
   linkNetwork: z.enum(linkNetworks).optional(),
-  displayTransfer: linkTransferSchema.optional(),
+  linkNetworks: z.array(z.enum(linkNetworks)).optional(),
+  displayTransfer: resultLinkTransferSchema.optional(),
   legacyOsmTransferPending: z.literal(true).optional(),
   displayNumber: z.number().finite().nullable(),
   status: z.enum(kpiStatuses),
@@ -1830,7 +1837,7 @@ const repairSpatialScales = (rawValue: unknown, warnings: string[], kpiName: str
     repaired[scale] = {
       applicable: booleanValue(rawScale.applicable),
       isBasicUnit,
-      ...(isRecord(rawScale.areaTransfer) ? { areaTransfer: repairTransferSelection(rawScale.areaTransfer) } : {}),
+      ...(isRecord(rawScale.areaTransfer) ? { areaTransfer: repairAreaTransfer(rawScale.areaTransfer) } : {}),
       aggregationMethod: stringValue(rawScale.aggregationMethod ?? rawScale.explanation ?? rawScale.generalExplanation),
       formula: isBasicUnit ? '' : rightExpression,
       leftExpression: '',
@@ -2782,8 +2789,8 @@ export const repairConfig = (input: unknown): RepairResult => {
   const migratedInput = !Number.isFinite(inputSchemaVersion) || inputSchemaVersion < 44
     ? migrateScenarioDecoration(terminologyInput) : terminologyInput;
 
-  // v58 needs typed links and v59 needs only the version change. Preserve all other authored fields.
-  const compatibleUpgrade = (inputSchemaVersion === 58 || inputSchemaVersion === 59) && isRecord(migratedInput);
+  // Existing singleton networks remain valid. Only v58 and earlier need the TDM migration.
+  const compatibleUpgrade = inputSchemaVersion >= 58 && inputSchemaVersion < CURRENT_SCHEMA_VERSION && isRecord(migratedInput);
   const candidate = compatibleUpgrade ? { ...migratedInput, schemaVersion: CURRENT_SCHEMA_VERSION } : migratedInput;
   if (isCurrentKpiPoolConfig(candidate) && kpiPoolConfigSchema.safeParse(candidate).success && reconcileFieldSources(candidate) === candidate.dataSources) {
     const migrated = inputSchemaVersion < LINK_NETWORK_SCHEMA_VERSION ? migrateLinkNetworks(candidate) : candidate;
@@ -2854,9 +2861,12 @@ export const repairConfig = (input: unknown): RepairResult => {
     const note = stringValue(record.note ?? record.Note ?? record.ambiguities ?? record.Ambiguities);
     const repairedNoteLabels = repairKpiNoteLabels(record.noteLabels ?? record.labels ?? record.Labels, noteLabels, warnings, name);
     const status = record.status ?? record.Status;
-    const displayTransfer = repairLinkTransfer(record.displayTransfer);
+    const rawDisplay = record.displayTransfer;
+    const displayTransfer = isRecord(rawDisplay) && isLinkNetwork(rawDisplay.targetNetwork)
+      ? { targetNetwork: rawDisplay.targetNetwork, ...repairAreaTransfer(rawDisplay) } : undefined;
     const kpi: KpiMetric = {
       ...(isLinkNetwork(record.linkNetwork) ? { linkNetwork: record.linkNetwork } : {}),
+      ...(Array.isArray(record.linkNetworks) ? { linkNetworks: record.linkNetworks.filter(isLinkNetwork) } : {}),
       ...(displayTransfer ? { displayTransfer } : {}),
       ...(record.legacyOsmTransferPending === true ? { legacyOsmTransferPending: true } : {}),
       displayNumber: isKpiNumber(record.displayNumber) ? record.displayNumber : null,

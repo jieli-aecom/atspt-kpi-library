@@ -88,8 +88,12 @@ import { KpiSupportDialog, KpiSupportSummary } from './KpiSupportView';
 import type { SupportTarget } from './kpiSupport';
 import { canMoveTableField, moveTableField, separatedTransferWeightCount } from './tableFieldMove';
 import { AreaTransferEditor, DisplayTransferEditor, SourceTransferEditor } from './LinkTransferEditors';
+import { FloatingOptionList } from './FloatingOptionList';
 import { effectiveKpiSources, transferWeightFields } from './kpiSourceDependencies';
-import { areaTransferIssue, mapEquationWeight, reconcileLinkTransfers, sourceSpatialLabel, sourceTransferIssue, supportsAreaTransfer } from './linkTransfers';
+import {
+  areaTransferIssue, basicLinkNetworks, displayTransferCall, mapEquationWeight, reconcileLinkTransfers,
+  resultTransferNetwork, sourceSpatialLabel, sourceTransferIssue, supportsAreaTransfer, withBasicLinkNetworks
+} from './linkTransfers';
 import { linkConfigurationIssue } from './linkConfigurationIssue';
 import {
   buildKpiExcelRows,
@@ -1157,6 +1161,7 @@ const duplicateKpiMetric = (kpi: KpiMetric, focusAssignment?: UseCaseAssignment)
   return {
     displayNumber: null,
     linkNetwork: kpi.linkNetwork,
+    ...(kpi.linkNetworks ? { linkNetworks: [...kpi.linkNetworks] } : {}),
     displayTransfer: kpi.displayTransfer,
     status: kpi.status,
     unit: kpi.unit,
@@ -2241,6 +2246,8 @@ function SpatialScaleBadges({
     return !value.isBasicUnit && (value.areaTransfer || value.formula.trim());
   });
   const badgeScales = applicableScales.filter(scale => !summaryScales.includes(scale));
+  const networks = basicLinkNetworks(kpi);
+  const displayCall = displayTransferCall(config, kpi);
 
   if (applicableScales.length === 0) {
     return <span className="muted-dash">No applicable scales</span>;
@@ -2252,31 +2259,35 @@ function SpatialScaleBadges({
         <div className="scale-badge-only-list">
           {badgeScales.map((scale) => {
             const value = kpi.spatialScales[scale];
-            return (
-              <span
-                className={`scale-badge is-on ${value.isBasicUnit ? 'is-basic' : ''}`}
-                key={scale}
-                title={value.aggregationMethod || 'No aggregation formula'}
-              >
-                {scale === 'link' && value.isBasicUnit && kpi.linkNetwork ? `${kpi.linkNetwork} ` : ''}{config.spatialScaleDefinitions[scale].name}
-              </span>
-            );
+            const name = config.spatialScaleDefinitions[scale].name;
+            if (scale === 'link' && value.isBasicUnit && networks.length) return networks.map(network => {
+              const label = `${network} ${name}`;
+              return network === displayCall?.arguments[1]
+                ? <span className="scale-display-path" key={network} title={displayCall.operator}>
+                    <span className="scale-badge is-on is-basic">{label}</span>{' '}<span>to OSM {name}</span>
+                  </span>
+                : <span className="scale-badge is-on is-basic" key={network}>{label}</span>;
+            });
+            return <span className={`scale-badge is-on ${value.isBasicUnit ? 'is-basic' : ''}`} key={scale}
+              title={value.aggregationMethod || 'No aggregation formula'}>{name}</span>;
           })}
         </div>
       ) : null}
       {summaryScales.map((scale) => {
         const value = kpi.spatialScales[scale];
         const issue = value.areaTransfer && areaTransferIssue(config, kpi, scale);
+        const source = value.areaTransfer && resultTransferNetwork(kpi, value.areaTransfer);
+        const transferTitle = source ? `From ${source} ${config.spatialScaleDefinitions.link.name}` : issue;
         return (
           <div className="scale-aggregation-summary is-on" key={scale}>
             <span
               className={`scale-badge is-on ${value.isBasicUnit ? 'is-basic' : ''}`}
-              title={value.areaTransfer ? `From ${kpi.linkNetwork} Link` : value.aggregationMethod || 'No aggregation explanation'}
+              title={value.areaTransfer ? transferTitle : value.aggregationMethod || 'No aggregation explanation'}
             >
               {config.spatialScaleDefinitions[scale].name}
             </span>
             {value.areaTransfer
-              ? <span className="scale-operator-summary" title={issue ?? `From ${kpi.linkNetwork} Link`}>
+              ? <span className="scale-operator-summary" title={issue ?? transferTitle}>
                   {issue ? <AlertTriangle size={11} aria-label={issue} /> : null}{value.areaTransfer.operator ?? 'Choose L2A operator'}
                 </span>
               : <InteractiveFormulaPreview config={config} kpi={kpi} item={spatialScaleFormulaItem(config, scale, value)} onSemanticTarget={onSemanticTarget} />}
@@ -6896,6 +6907,7 @@ function SourceFieldQuickPicker({ config, sources, fieldOwner, onToggle, tableFi
   tableFilter?: { selected: string[]; onToggle: (tableId: string) => void };
 }) {
   const listId = useId();
+  const anchorRef = useRef<HTMLLabelElement>(null);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -6926,7 +6938,7 @@ function SourceFieldQuickPicker({ config, sources, fieldOwner, onToggle, tableFi
   return <div className="source-table-quick-picker" onBlur={(event) => {
     if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false);
   }}>
-    <label className="source-table-quick-input">
+    <label className="source-table-quick-input" ref={anchorRef}>
       <Search size={13} aria-hidden="true" />
       <input role="combobox" aria-label={tableFilter ? 'Find source field or table' : 'Find source field'} aria-autocomplete="list" aria-expanded={open}
         aria-controls={open ? listId : undefined} aria-activedescendant={open && active >= 0 ? `${listId}-${active}` : undefined}
@@ -6942,7 +6954,7 @@ function SourceFieldQuickPicker({ config, sources, fieldOwner, onToggle, tableFi
         }} />
       <ChevronDown size={12} aria-hidden="true" />
     </label>
-    {open ? <div className="source-table-quick-options" role="listbox" aria-label={tableFilter ? 'Source fields and tables' : 'Source fields'} aria-multiselectable="true" id={listId} ref={listRef}>
+    {open ? <FloatingOptionList anchorRef={anchorRef} listRef={listRef} maxHeight={210} className="source-table-quick-options" role="listbox" aria-label={tableFilter ? 'Source fields and tables' : 'Source fields'} aria-multiselectable="true" id={listId}>
       {options.length ? options.map((option, index) => {
         const selected = option.field ? sources.some((source) => source.type === 'dataField' && source.dataSourceId === option.table.id && source.fieldId === option.field?.id) : tableFilter?.selected.includes(option.table.id);
         return <div role="option" id={`${listId}-${index}`} aria-selected={Boolean(selected)} key={JSON.stringify([option.table.id, option.field?.id ?? null])}
@@ -6951,7 +6963,7 @@ function SourceFieldQuickPicker({ config, sources, fieldOwner, onToggle, tableFi
           <span><strong>{option.label}<FieldFlags field={option.field} compact /></strong><small>{option.tableLabel} · {option.category}<TableAvailabilityFlag table={option.table} compact />{!option.field ? ' · Any field' : ''}</small></span>
         </div>;
       }) : <div className="empty-option" role="status">{tableFilter ? 'No matching fields or tables.' : 'No matching fields.'}</div>}
-    </div> : null}
+    </FloatingOptionList> : null}
   </div>;
 }
 
@@ -9224,6 +9236,7 @@ function SpatialScaleMatrix({
   onSemanticTarget: (target: FormulaSemanticTarget) => void;
 }) {
   const normalFormulaItems = kpi.description.formulas.flatMap((group) => group.items);
+  const networks = basicLinkNetworks(kpi);
   const updateScale = (scale: SpatialScaleKey, partial: Partial<KpiMetric['spatialScales'][SpatialScaleKey]>) =>
     onChange({ spatialScales: {
       ...kpi.spatialScales,
@@ -9266,8 +9279,18 @@ function SpatialScaleMatrix({
                 />
                 <span>Basic unit</span>
               </label>
-              {scale === 'link' && scaleValue.applicable && scaleValue.isBasicUnit ? <LinkNetworkSelect label="Basic link network"
-                value={kpi.linkNetwork} onChange={(linkNetwork) => onChange({ linkNetwork, displayTransfer: undefined, legacyOsmTransferPending: undefined })} /> : null}
+              {scale === 'link' && scaleValue.applicable && scaleValue.isBasicUnit ? (
+                <fieldset className="basic-link-networks">
+                  <legend>Basic link networks</legend>
+                  {linkNetworks.map(network => <label key={network}>
+                    <input type="checkbox" checked={networks.includes(network)} onChange={event => {
+                      const selected = event.target.checked ? [...networks, network] : networks.filter(item => item !== network);
+                      onChange(withBasicLinkNetworks(kpi, selected));
+                    }} />{network}
+                  </label>)}
+                  {!networks.length && <span className="basic-link-network-prompt">Choose at least one.</span>}
+                </fieldset>
+              ) : null}
               {canTransfer ? <div className="scale-method-switch" role="group" aria-label={`${config.spatialScaleDefinitions[scale].name} calculation method`}>
                 <button type="button" aria-pressed={!scaleValue.areaTransfer}
                   onClick={() => { if (scaleValue.areaTransfer) updateScale(scale, { areaTransfer: undefined }); }}>Equation</button>
@@ -9344,6 +9367,7 @@ function ExpandedKpiEditor({
   const [formulaGroupDragOver, setFormulaGroupDragOver] = useState<{ groupIndex: number; position: DropPosition } | null>(null);
   const [collapsedFormulaGroupIndexes, setCollapsedFormulaGroupIndexes] = useState<number[]>([]);
   const [activeExpandedPanel, setActiveExpandedPanel] = useState<'formulae' | 'sources' | 'scales'>('formulae');
+  const networks = basicLinkNetworks(kpi);
   useEffect(() => {
     if (transientHighlightedSource) setActiveExpandedPanel('sources');
   }, [transientHighlightedSource?.requestId]);
@@ -9585,7 +9609,9 @@ function ExpandedKpiEditor({
         >
           <div className="formula-items-heading">
             <span>Formula groups</span>
-            {kpi.spatialScales.link.isBasicUnit && kpi.linkNetwork ? <small>Result by {kpi.linkNetwork} {config.spatialScaleDefinitions.link.name}</small> : null}
+            {kpi.spatialScales.link.isBasicUnit && networks.length > 0 ? <small>
+              Result by {networks.map(network => `${network} ${config.spatialScaleDefinitions.link.name}`).join(', ')}
+            </small> : null}
           </div>
           {!hasFormula ? (
             <label className="field formula-comment-field">

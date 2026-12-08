@@ -1,0 +1,18 @@
+.floating-option-list[role] {
+  position: fixed;
+  inset: auto;
+  z-index: 10000;
+  box-sizing: border-box;
+  margin: 0;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: #fff;
+  color: inherit;
+  box-shadow: 0 4px 12px rgb(29 53 65 / 16%);
+}
+
+.floating-option-list:not([data-positioned]) {
+  visibility: hidden;
+}

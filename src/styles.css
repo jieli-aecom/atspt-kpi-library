@@ -2574,14 +2574,60 @@ h1 {
   cursor: pointer;
 }
 
-.spatial-scale-card-heading:has(.link-network-select) {
+.spatial-scale-card-heading:has(.basic-link-networks) {
   display: flex;
   flex-wrap: wrap;
 }
 
-.spatial-scale-card-heading:has(.link-network-select) > strong {
+.spatial-scale-card-heading:has(.basic-link-networks) > strong {
   flex: 1;
 }
+
+.basic-link-networks {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: #425c68;
+  font-size: 11px;
+}
+
+.basic-link-networks legend {
+  float: left;
+  margin-right: 3px;
+  padding: 0;
+  font-weight: 600;
+}
+
+.basic-link-networks label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 5px;
+  border: 1px solid #c6d3d9;
+  border-radius: 4px;
+  background: white;
+  cursor: pointer;
+}
+
+.basic-link-networks label:has(:checked) {
+  border-color: #95b4a7;
+  background: #e3ece8;
+  color: #335f50;
+}
+
+.basic-link-networks input {
+  width: 12px;
+  height: 12px;
+  margin: 0;
+  accent-color: #456f60;
+}
+
+.basic-link-network-prompt { color: #815420; }
 
 .formula-items-heading small {
   color: #53636d;
@@ -5029,6 +5075,17 @@ h1 {
   gap: 4px;
 }
 
+.scale-display-path {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 4px;
+  color: #415f6a;
+  font-size: 11px;
+}
+
+.scale-display-path > span { white-space: nowrap; }
+
 .scale-aggregation-summary {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -5383,8 +5440,9 @@ h1 {
 .source-table-quick-input { display: flex; align-items: center; gap: 6px; border: 1px solid #bdcbd2; border-radius: 5px; padding: 5px 7px; background: #fff; color: #627887; }
 .source-table-quick-input:focus-within { border-color: #537e92; box-shadow: 0 0 0 1px #537e92; }
 .source-table-quick-input input { flex: 1; min-width: 0; border: 0; outline: 0; padding: 0; font: inherit; font-size: 11px; background: transparent; }
+.source-table-quick-input input:focus { box-shadow: none; }
 .source-table-quick-input > svg { flex-shrink: 0; }
-.source-table-quick-options { position: relative; max-height: 170px; overflow-y: auto; border: 1px solid #bdcbd2; border-radius: 0 0 5px 5px; padding: 3px; margin-top: 2px; background: #fff; }
+.source-table-quick-options { border: 1px solid #bdcbd2; border-radius: 5px; padding: 3px; background: #fff; }
 .source-table-quick-options [role="option"] { display: flex; align-items: center; gap: 7px; padding: 6px; border-radius: 4px; color: #334f60; cursor: pointer; }
 .source-table-quick-options [role="option"]:hover, .source-table-quick-options .is-active { background: #eaf3f6; }
 .source-table-quick-options [role="option"] > svg { flex-shrink: 0; }

@@ -1,0 +1,121 @@
+.transfer-operator-caption,
+.transfer-operator-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.transfer-operator-caption code,
+.transfer-operator-option code {
+  color: #657783;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.transfer-operator-caption code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 9px;
+}
+
+.transfer-operator-trigger {
+  width: 100%;
+  min-height: 27px;
+  padding: 4px 7px;
+  border: 1px solid #bdcbd2;
+  border-radius: 5px;
+  background: #fff;
+  color: #294958;
+  font-size: 11px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.transfer-operator-trigger > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.transfer-operator-trigger > svg {
+  flex: 0 0 auto;
+  color: #657783;
+}
+
+.transfer-operator-trigger[aria-invalid="true"] {
+  color: #556772;
+  font-weight: 400;
+}
+
+.transfer-operator-trigger:hover {
+  border-color: #8fa8b6;
+}
+
+.transfer-operator-trigger:focus-visible,
+.transfer-operator-trigger[aria-expanded="true"] {
+  border-color: #537e92;
+  outline: 1px solid #537e92;
+  outline-offset: 0;
+}
+
+.transfer-operator-list {
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--popup-border);
+  border-radius: 6px;
+  background: #fff;
+  box-shadow: 0 6px 20px rgba(27, 50, 62, .17);
+  overscroll-behavior: contain;
+  text-align: left;
+}
+
+.transfer-operator-group + .transfer-operator-group {
+  margin-top: 3px;
+  border-top: 1px solid #e0e7eb;
+}
+
+.transfer-operator-group-title {
+  padding: 4px 7px 3px;
+  color: #60727f;
+  font-size: 10px;
+  font-weight: 650;
+}
+
+.transfer-operator-option {
+  display: grid;
+  grid-template-columns: 13px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 5px;
+  min-height: 24px;
+  padding: 4px 7px;
+  border-radius: 4px;
+  color: #263f4c;
+  font-size: 12px;
+  line-height: 1.25;
+  cursor: pointer;
+}
+
+.transfer-operator-option.is-active {
+  background: #e6f0f4;
+}
+
+.transfer-operator-check {
+  display: flex;
+  color: #33657a;
+}
+
+.transfer-operator-name {
+  overflow-wrap: anywhere;
+  font-weight: 550;
+}
+
+@media (forced-colors: active) {
+  .transfer-operator-option.is-active {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+}

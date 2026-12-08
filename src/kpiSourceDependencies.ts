@@ -1,4 +1,4 @@
-import { supportsAreaTransfer } from './linkTransfers.js';
+import { basicLinkNetworks, resultTransferNetwork, supportsAreaTransfer } from './linkTransfers.js';
 import { spatialScaleKeys, type KpiMetric, type KpiSourceItem, type TransferWeight } from './types.js';
 
 type SourceSelection = {
@@ -6,6 +6,7 @@ type SourceSelection = {
   displayTransfer?: KpiMetric['displayTransfer'];
   spatialScales?: KpiMetric['spatialScales'];
   linkNetwork?: KpiMetric['linkNetwork'];
+  linkNetworks?: KpiMetric['linkNetworks'];
 };
 type FieldWeight = Extract<TransferWeight, { type: 'dataField' }>;
 export type EffectiveKpiSource = KpiSourceItem & { isTransferWeight?: true };
@@ -20,12 +21,14 @@ export function transferWeightFields(kpi: SourceSelection): FieldWeight[] {
   for (const source of kpi.sources) {
     if (source.type === 'dataField') add(source.transfer?.weight);
   }
-  add(kpi.displayTransfer?.weight);
-  const { spatialScales, linkNetwork } = kpi;
-  if (spatialScales && linkNetwork) {
+  const display = kpi.displayTransfer;
+  if (display?.weight && !basicLinkNetworks(kpi).includes('OSM') && resultTransferNetwork(kpi, display)) add(display.weight);
+  const { spatialScales } = kpi;
+  if (spatialScales?.link?.isBasicUnit) {
+    const basicScale = { spatialScales, linkNetwork: kpi.linkNetwork, linkNetworks: kpi.linkNetworks };
     for (const key of spatialScaleKeys) {
-      const weight = spatialScales[key]?.areaTransfer?.weight;
-      if (weight && supportsAreaTransfer({ spatialScales, linkNetwork }, key)) add(weight);
+      const transfer = spatialScales[key]?.areaTransfer;
+      if (transfer?.weight && supportsAreaTransfer(basicScale, key) && resultTransferNetwork(kpi, transfer)) add(transfer.weight);
     }
   }
   return [...fields.values()];

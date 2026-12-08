@@ -1,4 +1,4 @@
-import { areaTransferIssue, displayTransferIssue, sourceTransferIssue } from './linkTransfers.js';
+import { areaTransferIssue, basicLinkNetworks, displayTransferIssue, sourceTransferIssue } from './linkTransfers.js';
 import { spatialScaleKeys, type KpiPoolConfig } from './types.js';
 
 /** The first outstanding authoring choice, with enough context to find its editor. */
@@ -19,7 +19,8 @@ export function linkConfigurationIssue(config: KpiPoolConfig): string | undefine
       const issue = areaTransferIssue(config, kpi, scale);
       if (issue) return `KPI “${kpi.name}”, ${config.spatialScaleDefinitions[scale].name} aggregation. ${issue}`;
     }
-    if (kpi.legacyOsmTransferPending && kpi.linkNetwork === 'TDM' && !kpi.displayTransfer) continue;
+    const networks = basicLinkNetworks(kpi);
+    if (kpi.legacyOsmTransferPending && networks.length === 1 && networks[0] === 'TDM' && !kpi.displayTransfer) continue;
     const issue = displayTransferIssue(config, kpi);
     if (issue) return `KPI “${kpi.name}”, Spatial Scales. ${issue}`;
   }

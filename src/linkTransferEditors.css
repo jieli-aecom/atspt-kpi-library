@@ -122,6 +122,28 @@
   text-overflow: ellipsis;
 }
 
+.link-transfer-weight .source-table-quick-input input:focus {
+  outline: none;
+  box-shadow: none;
+}
+
+.link-transfer-weight-toggle {
+  display: grid;
+  place-items: center;
+  flex: 0 0 20px;
+  align-self: stretch;
+  margin: -4px -6px -4px 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0 4px 4px 0;
+  background: transparent;
+  color: #657783;
+}
+
+.link-transfer-weight-toggle:hover {
+  background: #eaf3f6;
+}
+
 .link-transfer-weight .source-table-quick-options {
   margin: 0;
   text-align: left;
