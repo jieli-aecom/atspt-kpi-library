@@ -1,4 +1,5 @@
 import { resultTransferNetwork, supportsAreaTransfer } from './linkTransfers.js';
+import { isPointCountOperator } from './sourceLinkTransfers.js';
 import { spatialScaleKeys, type KpiMetric, type KpiSourceItem, type TransferWeight } from './types.js';
 
 type SourceSelection = {
@@ -8,7 +9,7 @@ type SourceSelection = {
   linkNetwork?: KpiMetric['linkNetwork'];
 };
 type FieldRef = Extract<TransferWeight, { type: 'dataField' }>;
-type TransferFieldRole = 'isTransferWeight' | 'isCountByField';
+type TransferFieldRole = 'isTransferWeight' | 'isCountByField' | 'isCountConditionField';
 type TransferFieldRoles = Partial<Record<TransferFieldRole, true>>;
 export type EffectiveKpiSource = KpiSourceItem & TransferFieldRoles;
 
@@ -29,6 +30,10 @@ export function transferFieldDependencies(kpi: SourceSelection) {
         add({ type: 'dataField', dataSourceId: source.dataSourceId, fieldId }, 'isCountByField');
       }
     }
+    const conditionField = source.transfer?.condition?.fieldId;
+    if (conditionField && isPointCountOperator(source.transfer?.operator)) {
+      add({ type: 'dataField', dataSourceId: source.dataSourceId, fieldId: conditionField }, 'isCountConditionField');
+    }
   }
   const display = kpi.displayTransfer;
   if (display?.weight && kpi.linkNetwork !== 'OSM' && resultTransferNetwork(kpi, display)) add(display.weight);
@@ -43,7 +48,7 @@ export function transferFieldDependencies(kpi: SourceSelection) {
   return [...fields.values()];
 }
 
-/** Include grouping and weight fields without duplicating editable citations. */
+/** Include transfer inputs without duplicating editable citations. */
 export function effectiveKpiSources(kpi: SourceSelection): readonly EffectiveKpiSource[] {
   const fields = transferFieldDependencies(kpi);
   if (!fields.length) return kpi.sources;
@@ -51,7 +56,7 @@ export function effectiveKpiSources(kpi: SourceSelection): readonly EffectiveKpi
   const selected = new Set(kpi.sources.flatMap((source) => source.type === 'dataField' ? [fieldKey(source)] : []));
   const usedIds = new Set(kpi.sources.map((source) => source.id));
   const implicit = fields.filter((field) => !selected.has(fieldKey(field))).map((field) => {
-    const role = field.isTransferWeight ? 'weight' : 'group';
+    const role = field.isTransferWeight ? 'weight' : field.isCountByField ? 'group' : 'condition';
     let id = `transfer-${role}:${fieldKey(field)}`;
     while (usedIds.has(id)) id += `-${role}`;
     usedIds.add(id);

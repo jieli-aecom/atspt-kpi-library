@@ -6,7 +6,7 @@ import { defaultSpatialScaleDefinitions, spatialScaleDefinitionKeys, sourceTable
 import { sourceTableUnit } from './types.js';
 import { migrateParcelTerminology } from './parcelTerminology.js';
 import { normalizeScenarioNames, reconcileKpiScenarios, migrateScenarioDecoration, scenarioBaseFromLatex, scenarioLatex } from './scenarios.js';
-import { isLinkNetwork, isTransferOperatorId, mapTransferExpressions, reconcileLinkTransfers } from './linkTransfers.js';
+import { isLinkNetwork, isPointCountOperator, isTransferOperatorId, mapTransferExpressions, reconcileLinkTransfers } from './linkTransfers.js';
 import { networkQualifiedLatex, sourceTransferSymbols, uniqueTransferLatex } from './sourceTransferSymbols.js';
 import { z } from 'zod';
 import { sourceStatuses, fieldStatus } from './sourceStatus.js';
@@ -93,7 +93,8 @@ const areaTransferSchema = operatorSelectionSchema.extend({
   postExpression: z.string().optional()
 });
 const linkTransferSchema = operatorSelectionSchema.extend({
-  targetNetwork: z.enum(linkNetworks), groupByFieldIds: z.array(z.string().min(1)).optional()
+  targetNetwork: z.enum(linkNetworks), groupByFieldIds: z.array(z.string().min(1)).optional(),
+  condition: z.object({ fieldId: z.string(), latex: z.string(), expression: z.string() }).optional()
 });
 const resultLinkTransferSchema = areaTransferSchema.extend({ targetNetwork: z.enum(linkNetworks) });
 const spatialScaleSchema = z.object({
@@ -116,10 +117,16 @@ const repairTransferSelection = (raw: Record<string, unknown>): AreaTransfer => 
 };
 const repairLinkTransfer = (raw: unknown): LinkTransfer | undefined => {
   if (!isRecord(raw) || !isLinkNetwork(raw.targetNetwork)) return;
+  const condition = isRecord(raw.condition) ? raw.condition : {};
   return {
     targetNetwork: raw.targetNetwork, ...repairTransferSelection(raw),
     ...(raw.operator === 'P2L_COUNTBY' && Array.isArray(raw.groupByFieldIds)
-      ? { groupByFieldIds: raw.groupByFieldIds.filter((id): id is string => typeof id === 'string' && !!id) } : {})
+      ? { groupByFieldIds: raw.groupByFieldIds.filter((id): id is string => typeof id === 'string' && !!id) } : {}),
+    ...(isPointCountOperator(raw.operator) && raw.condition !== undefined ? { condition: {
+      fieldId: typeof condition.fieldId === 'string' ? condition.fieldId : '',
+      latex: typeof condition.latex === 'string' ? condition.latex : '',
+      expression: typeof condition.expression === 'string' ? condition.expression : ''
+    } } : {})
   };
 };
 const repairAreaTransfer = (raw: Record<string, unknown>): AreaTransfer => {

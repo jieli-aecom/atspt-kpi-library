@@ -1,12 +1,15 @@
-import { citationTransferIssue, countByDomainFields } from './sourceLinkTransfers.js';
+import { countByDomainFields } from './sourceLinkTransfers.js';
 import type { DataSourceFieldDimension, KpiPoolConfig, KpiSourceItem } from './types.js';
 
 /** The transfer groups records by these fields, independently of the counted field's own type. */
 export function countByResultDimensions(config: KpiPoolConfig, source: KpiSourceItem): DataSourceFieldDimension[] | undefined {
   if (source.type !== 'dataField' || source.transfer?.operator !== 'P2L_COUNTBY') return;
   const table = config.dataSources.find(entry => entry.id === source.dataSourceId);
-  if (!table?.fields.some(field => field.id === source.fieldId) || citationTransferIssue(config, table, source.transfer)) return;
-  return countByDomainFields(table, source.transfer).map(field => {
+  if (!table?.fields.some(field => field.id === source.fieldId)) return;
+  // The IF predicate filters rows. Even a draft predicate leaves the grouping axes intact.
+  const groups = countByDomainFields(table, source.transfer);
+  if (!groups.length || groups.length !== source.transfer.groupByFieldIds?.length) return;
+  return groups.map(field => {
     const domain = field.enumId ? config.valueEnums.find(entry => entry.id === field.enumId) : undefined;
     return { id: field.id, name: field.name.trim() || domain?.name || field.id, options: [...(domain?.options ?? field.options)],
       ...(domain ? { enumId: domain.id } : {}) };

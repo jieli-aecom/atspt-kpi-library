@@ -138,6 +138,30 @@ function cellText(sheet: string, address: string) {
     .replaceAll('&amp;', '&');
 }
 
+test('Excel and JSON export the IF predicate and its field binding for both point counts', async () => {
+  const { config, kpi } = fixture();
+  config.dataSources.push({ id: 'events', name: 'Events', spatialUnit: 'Point', fieldGroups: [], fields: [
+    field('event'), field('injuries'), { ...field('mode'), dataType: 'enum', options: ['Walk', 'Cycle'] }
+  ] });
+  const condition = { fieldId: 'injuries', latex: 'i', expression: String.raw`i \ge 1` };
+  const conditionArg = { type: 'if', field: weight('events', 'injuries'), latex: 'i', expression: condition.expression };
+  const citation: KpiDataFieldSource = { ...weight('events', 'event'), id: 'eventCount', latex: 'n',
+    transfer: { targetNetwork: 'TMC', operator: 'P2L_COUNT', condition } };
+  kpi.sources = [citation];
+  config.kpis = [kpi];
+  for (const operator of ['P2L_COUNT', 'P2L_COUNTBY'] as const) {
+    const grouped = operator === 'P2L_COUNTBY';
+    citation.transfer = { targetNetwork: 'TMC', operator, condition, ...(grouped ? { groupByFieldIds: ['mode'] } : {}) };
+    const source = buildSystematicJsonExport(config, [kpi]).KPIs[0].Source[0];
+    assert.equal(source.type, 'dataField');
+    assert.deepEqual(source.transfer?.call?.arguments, [
+      'TMC', 'events', weight('events', 'event'), ...(grouped ? [[weight('events', 'mode')]] : []), conditionArg
+    ]);
+    const sheet = await conflationSheet(config, ['sourceConflations']);
+    assert.equal(cellText(sheet, 'A4'), `${operator}(T=TMC, P=Events, V=Events.event${grouped ? ', G=[Events.mode]' : ''}, IF=${condition.expression} [i = Events.injuries])`);
+  }
+});
+
 test('Count By tracks its domain fields as sources and exports the ordered grouping and result dimensions', async () => {
   const { config, kpi, dependent } = fixture();
   config.valueEnums = [{ id: 'modes', name: 'Travel modes', options: ['Car', 'Bus'] }];
@@ -169,7 +193,7 @@ test('Count By tracks its domain fields as sources and exports the ordered group
   assert.equal(cellText(await conflationSheet(config, ['sourceConflations']), 'A4'),
     'P2L_COUNTBY(T=OSM, P=Events, V=Events.event, G=[Events.period, Events.mode])');
 
-  assert.deepEqual(separatedTransferFields(config, 'events', 'mode'), { weights: 0, countBy: 1 });
+  assert.deepEqual(separatedTransferFields(config, 'events', 'mode'), { weights: 0, countBy: 1, conditions: 0 });
   const moved = moveTableField(config, 'events', 'mode', 'other-events');
   const counted = moved.config.kpis[0].sources[0] as KpiDataFieldSource;
   assert.deepEqual(counted.transfer?.groupByFieldIds, ['period']);

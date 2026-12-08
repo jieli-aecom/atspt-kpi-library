@@ -313,15 +313,20 @@ function formatExcelTransferValue(value: TransferCall['arguments'][2], { config,
 }
 
 function formatExcelTransfer(call: TransferCall, context: ExcelTransferContext, areaName?: string): string {
-  const [target, source, value, extra] = call.arguments;
+  const [target, source, value, ...optionalArguments] = call.arguments;
   const { tables } = context;
   const sourceArg = call.operator.startsWith('P2L_') ? `P=${tables.get(source)?.name || source}` : `S=${source}`;
   const valueName = formatExcelTransferValue(value, context);
   const args = [areaName === undefined ? `T=${target}` : `A=${areaName}`, sourceArg, `V=${valueName}`];
-  if (Array.isArray(extra)) {
-    args.push(`G=[${extra.map(field => fieldName(tables, field)).join(', ')}]`);
-  } else if (extra) {
-    args.push(`W=${extra.type === 'equation' ? `Equation (${extra.leftExpression})` : fieldName(tables, extra)}`);
+  for (const argument of optionalArguments) {
+    if (!argument) continue;
+    if (Array.isArray(argument)) {
+      args.push(`G=[${argument.map(field => fieldName(tables, field)).join(', ')}]`);
+    } else if (argument.type === 'if') {
+      args.push(`IF=${argument.expression} [${argument.latex} = ${fieldName(tables, argument.field)}]`);
+    } else {
+      args.push(`W=${argument.type === 'equation' ? `Equation (${argument.leftExpression})` : fieldName(tables, argument)}`);
+    }
   }
   return `${call.operator}(${args.join(', ')})`;
 }
@@ -392,6 +397,7 @@ export const buildKpiExcelRows = (
           if (table && (table.linkNetwork || source.transfer)) label += ` by ${sourceSpatialLabel(config, table, source.transfer)}`;
           if (source.isTransferWeight) label += ' (transfer weight)';
           if (source.isCountByField) label += ' (count by)';
+          if (source.isCountConditionField) label += ' (count condition)';
           status = fieldStatus(field);
           break;
         }

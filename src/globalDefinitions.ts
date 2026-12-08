@@ -1,7 +1,7 @@
 import { spatialScaleDefinitionKeys, type KpiPoolConfig, type SpatialScaleDefinitions } from './types.js';
 
 const latexKeys = new Set(['latex', 'LaTeX', 'scenarioBaseLatex', 'preferredLatex', 'formula', 'aggregationFormula',
-  'inputLatex', 'resultLatex', 'postExpression', 'leftExpression', 'rightExpression', 'term', 'Term', 'representation']);
+  'inputLatex', 'resultLatex', 'postExpression', 'leftExpression', 'rightExpression', 'expression', 'term', 'Term', 'representation']);
 const proseKeys = new Set(['overview', 'formulaComment', 'generalExplanation', 'explanation', 'meaning', 'details', 'note', 'text', 'description', 'aggregationMethod']);
 const escapePattern = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const identifier = (value: string | undefined) => Boolean(value && /[\p{L}\p{N}]/u.test(value));

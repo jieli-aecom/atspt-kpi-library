@@ -26,7 +26,7 @@ export type SpatialUnit = string;
 export const isSpatialUnit = (value: unknown): value is SpatialUnit =>
   typeof value === 'string';
 
-export const CURRENT_SCHEMA_VERSION = 64 as const;
+export const CURRENT_SCHEMA_VERSION = 65 as const;
 
 export const linkNetworks = ['TDM', 'TMC', 'Rhino', 'OSM'] as const;
 export type LinkNetwork = typeof linkNetworks[number];
@@ -37,6 +37,13 @@ export type TransferOperatorId = `${'P2L' | 'L2L' | 'L2A'}_${TransferStatistic}`
 export type TransferWeight =
   | { type: 'dataField'; dataSourceId: string; fieldId: string }
   | { type: 'equation'; leftExpression: string };
+export type CountCondition = { fieldId: string; latex: string; expression: string };
+export type CountConditionArgument = {
+  type: 'if';
+  field: Extract<TransferWeight, { type: 'dataField' }>;
+  latex: string;
+  expression: string;
+};
 
 /** The owning citation or KPI supplies the source layer and value. */
 export type LinkTransfer = {
@@ -45,9 +52,10 @@ export type LinkTransfer = {
   operator?: TransferOperatorId;
   weight?: TransferWeight;
   groupByFieldIds?: string[];
+  condition?: CountCondition;
 };
 /** Existing configurations may explicitly identify the basic link network. */
-export type ResultLinkTransfer = Omit<LinkTransfer, 'groupByFieldIds'> & { sourceNetwork?: LinkNetwork; inputLatex?: string; postExpression?: string };
+export type ResultLinkTransfer = Omit<LinkTransfer, 'groupByFieldIds' | 'condition'> & { sourceNetwork?: LinkNetwork; inputLatex?: string; postExpression?: string };
 /** The selected aggregation scale supplies the target area layer. */
 export type AreaTransfer = Omit<ResultLinkTransfer, 'targetNetwork'>;
 

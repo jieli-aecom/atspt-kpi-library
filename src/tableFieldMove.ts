@@ -1,4 +1,5 @@
 import { sourceTableUnit, spatialScaleKeys, type KpiPoolConfig, type KpiSourceItem, type TransferWeight } from './types.js';
+import { isPointCountOperator } from './sourceLinkTransfers.js';
 
 export type TableFieldMoveResult = {
   config: KpiPoolConfig;
@@ -25,13 +26,14 @@ export const canMoveTableField = (
     !(source.primaryKeyFieldId === field.id && sourceHasRelations));
 };
 
-/** A grouping field moves with the cited field only when both refer to the field being moved. */
-const staysWithCitation = (groupFieldId: string, citationFieldId: string, movedFieldId: string) =>
-  (groupFieldId === movedFieldId) === (citationFieldId === movedFieldId);
+/** A same-table transfer input follows its citation only when both refer to the moved field. */
+const staysWithCitation = (inputFieldId: string, citationFieldId: string, movedFieldId: string) =>
+  (inputFieldId === movedFieldId) === (citationFieldId === movedFieldId);
 
 export function separatedTransferFields(config: KpiPoolConfig, tableId: string, fieldId: string) {
   let weights = 0;
   let countBy = 0;
+  let conditions = 0;
   for (const kpi of config.kpis) {
     for (const source of kpi.sources) {
       if (source.type !== 'dataField' || source.dataSourceId !== tableId) continue;
@@ -39,9 +41,11 @@ export function separatedTransferFields(config: KpiPoolConfig, tableId: string, 
       const weight = transfer?.weight;
       if (weight?.type === 'dataField' && weight.dataSourceId === tableId && !staysWithCitation(weight.fieldId, source.fieldId, fieldId)) weights++;
       if (transfer?.operator === 'P2L_COUNTBY' && transfer.groupByFieldIds?.some(id => !staysWithCitation(id, source.fieldId, fieldId))) countBy++;
+      if (isPointCountOperator(transfer?.operator) && transfer?.condition?.fieldId &&
+        !staysWithCitation(transfer.condition.fieldId, source.fieldId, fieldId)) conditions++;
     }
   }
-  return { weights, countBy };
+  return { weights, countBy, conditions };
 }
 
 /** Move a field and follow its references, preserving expressions and operator choices. */
@@ -97,21 +101,29 @@ export const moveTableField = (
   const moveSource = (item: KpiSourceItem): KpiSourceItem => {
     if (item.type !== 'dataField') return item;
     const next = isMoved(item) ? { ...item, dataSourceId: target.id } : item;
-    const transfer = item.transfer;
-    if (transfer?.operator === 'P2L_COUNTBY' && transfer.groupByFieldIds && item.dataSourceId === source.id) {
+    let transfer = item.transfer;
+    if (!transfer) return next;
+    if (transfer.operator === 'P2L_COUNTBY' && transfer.groupByFieldIds && item.dataSourceId === source.id) {
       const retained = transfer.groupByFieldIds.filter(id => staysWithCitation(id, item.fieldId, field.id));
-      if (retained.length !== transfer.groupByFieldIds.length) return { ...next, transfer: { ...transfer, groupByFieldIds: retained } };
+      if (retained.length !== transfer.groupByFieldIds.length) transfer = { ...transfer, groupByFieldIds: retained };
     }
-    const weight = transfer?.weight;
-    if (!transfer || weight?.type !== 'dataField') return next;
-    const nextWeight = isMoved(weight) ? { ...weight, dataSourceId: target.id } : weight;
-    if (next === item && nextWeight === weight) return item;
-    if (next.dataSourceId !== nextWeight.dataSourceId) {
-      // An input transfer can only weight by fields in its value table.
-      const { weight: removed, ...withoutWeight } = transfer;
-      return { ...next, transfer: withoutWeight };
+    const condition = transfer.condition;
+    if (condition?.fieldId && isPointCountOperator(transfer.operator)) {
+      const separated = item.dataSourceId === source.id && !staysWithCitation(condition.fieldId, item.fieldId, field.id);
+      // A dangling reference at the destination must not acquire the incoming field by coincidence.
+      const alreadyMissing = item.dataSourceId === target.id && condition.fieldId === field.id;
+      if (separated || alreadyMissing) transfer = { ...transfer, condition: { ...condition, fieldId: '' } };
     }
-    return nextWeight === weight ? next : { ...next, transfer: { ...transfer, weight: nextWeight } };
+    const weight = transfer.weight;
+    if (weight?.type === 'dataField' && (next !== item || isMoved(weight))) {
+      const nextWeight = isMoved(weight) ? { ...weight, dataSourceId: target.id } : weight;
+      if (next.dataSourceId !== nextWeight.dataSourceId) {
+        // An input transfer can only weight by fields in its value table.
+        const { weight: removed, ...withoutWeight } = transfer;
+        transfer = withoutWeight;
+      } else if (nextWeight !== weight) transfer = { ...transfer, weight: nextWeight };
+    }
+    return transfer === item.transfer ? next : { ...next, transfer };
   };
 
   const moveResultWeight = <T extends { weight?: TransferWeight }>(transfer: T | undefined): T | undefined => {

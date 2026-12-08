@@ -1,10 +1,13 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ArrowRight, Check, ChevronDown, ChevronRight, Search, X } from 'lucide-react';
+import { InlineMath } from 'react-katex';
+import { countByLabelLatex } from './countByFormula';
+import { latexReplacer } from './globalDefinitions';
 import { FloatingOptionList } from './FloatingOptionList';
 import { TransferOperatorPicker } from './TransferOperatorPicker';
 import { TransferInputPicker } from './TransferInputPicker';
-import { areaTransferIssue, countByDomainFields, displayTransferIssue, isCountByDomainField, sourceTransferGroup, sourceTransferIssue, supportsAreaTransfer, transferOperators, type TransferGroup } from './linkTransfers';
-import { linkNetworks, type AreaTransfer, type DataSource, type KpiDataFieldSource, type KpiMetric, type KpiPoolConfig, type LinkTransfer, type ResultLinkTransfer, type SpatialScaleKey, type TransferWeight } from './types';
+import { areaTransferIssue, countByDomainFields, displayTransferIssue, isCountByDomainField, isPointCountOperator, sourceTransferGroup, sourceTransferIssue, supportsAreaTransfer, transferOperators, type TransferGroup } from './linkTransfers';
+import { linkNetworks, type AreaTransfer, type CountCondition, type DataSource, type DataSourceField, type KpiDataFieldSource, type KpiMetric, type KpiPoolConfig, type LinkTransfer, type ResultLinkTransfer, type SpatialScaleKey, type TransferWeight } from './types';
 import './linkTransferEditors.css';
 
 type WeightOption = { weight: TransferWeight; name: string; detail: string };
@@ -155,6 +158,68 @@ function CountByFields({ config, table, transfer, onChange }: {
     }} />;
 }
 
+function PointCountCondition({ table, source, transfer, onChange }: {
+  table: DataSource; source: KpiDataFieldSource; transfer: LinkTransfer; onChange: TransferChange;
+}) {
+  const condition = transfer.condition;
+  const aliasRef = useRef<HTMLInputElement>(null);
+  const fieldLatex = (field?: DataSourceField) => field?.preferredLatex.trim() || (field && countByLabelLatex(field.name)) || 'x';
+  const update = (next: CountCondition) => onChange({ ...transfer, condition: next });
+  const toggle = (enabled: boolean) => {
+    if (enabled) {
+      const field = table.fields.find(entry => entry.id === source.fieldId);
+      update({ fieldId: field?.id ?? '', latex: fieldLatex(field), expression: '' });
+    } else {
+      const { condition: removed, ...unfiltered } = transfer;
+      onChange(unfiltered);
+    }
+  };
+  const setAlias = (latex: string) => {
+    if (!condition || latex === condition.latex) return;
+    const expression = latex && condition.latex.trim()
+      ? latexReplacer(new Map([[condition.latex.trim(), latex]]))(condition.expression) : condition.expression;
+    update({ ...condition, latex, expression });
+  };
+  // This source popover dismisses on pointerdown, before the browser's usual blur.
+  useEffect(() => {
+    const commitBeforeDismiss = (event: PointerEvent) => {
+      const input = aliasRef.current;
+      if (input && input === document.activeElement && input !== event.target) input.blur();
+    };
+    window.addEventListener('pointerdown', commitBeforeDismiss, true);
+    return () => window.removeEventListener('pointerdown', commitBeforeDismiss, true);
+  }, []);
+  const selected = condition && table.fields.find(field => field.id === condition.fieldId);
+  return <div className="point-count-condition">
+    <label className="point-count-condition-toggle"><input type="checkbox" checked={Boolean(condition)}
+      onChange={event => toggle(event.target.checked)} />If</label>
+    {condition && <div className="point-count-condition-fields">
+      <TransferFieldPicker label="Condition field" placeholder="Search this point table…"
+        options={table.fields.map(field => ({ field, name: field.name || field.id, detail: table.name }))} keyOf={option => option.field.id}
+        selectedKeys={new Set(selected ? [selected.id] : [])} selectionLabel={selected?.name || selected?.id || ''}
+        emptyMessage="No fields in this point table." onPick={({ field }) => {
+          if (field.id === condition.fieldId) return;
+          const keepAlias = condition.expression.trim() || condition.latex !== fieldLatex(selected);
+          update({ ...condition, fieldId: field.id, latex: keepAlias && condition.latex.trim() ? condition.latex : fieldLatex(field) });
+        }} />
+      <label className="link-transfer-field"><span>Field LaTeX</span>
+        <input key={condition.fieldId + ':' + condition.latex} ref={aliasRef} className="latex-code-editor"
+          spellCheck={false} defaultValue={condition.latex} aria-required="true" aria-invalid={!condition.latex.trim()}
+          onBlur={event => setAlias(event.currentTarget.value.trim())}
+          onKeyDown={event => { if (event.key === 'Enter' || event.key === 'Escape') event.currentTarget.blur(); }} />
+      </label>
+      <label className="link-transfer-field"><span>Condition LaTeX</span>
+        <input className="latex-code-editor" spellCheck={false} value={condition.expression}
+          placeholder={`${condition.latex.trim() || 'x'} > 0`} aria-required="true" aria-invalid={!condition.expression.trim()}
+          onChange={event => update({ ...condition, expression: event.target.value })} />
+      </label>
+      {condition.expression.trim() && <span className="point-count-condition-preview" role="math" aria-label={condition.expression}>
+        <InlineMath math={condition.expression} errorColor="#b42318" />
+      </span>}
+    </div>}
+  </div>;
+}
+
 type OperatorSelection = Pick<LinkTransfer, 'operator' | 'weight'>;
 
 function OperatorControls({ group, transfer, onChange, weightOptions, weightLabel = 'Weight field', weightPlaceholder = 'Search fields in this table…' }: {
@@ -216,11 +281,17 @@ export function SourceTransferEditor({ config, source, onChange }: {
           </select>
         </label>
         {target && transfer && <OperatorControls group={group} transfer={transfer}
-          onChange={(selection) => onChange(selection.operator === 'P2L_COUNTBY' && transfer.operator === selection.operator
-            ? transfer : { targetNetwork: target, ...selection })} weightOptions={() => fieldOptions(config, [table])} />}
+          onChange={(selection) => {
+            const count = isPointCountOperator(selection.operator);
+            if (count && transfer.operator === selection.operator) return;
+            const condition = count && isPointCountOperator(transfer.operator) ? transfer.condition : undefined;
+            onChange({ targetNetwork: target, ...selection, ...(condition ? { condition } : {}) });
+          }} weightOptions={() => fieldOptions(config, [table])} />}
         {group === 'P2L' && target && transfer?.operator === 'P2L_COUNTBY' &&
           <CountByFields config={config} table={table} transfer={transfer} onChange={onChange} />}
       </div>
+      {group === 'P2L' && target && transfer && isPointCountOperator(transfer.operator) &&
+        <PointCountCondition table={table} source={source} transfer={transfer} onChange={onChange} />}
       {issue && <div className="link-transfer-issue" role="status">{issue}</div>}
     </div>}
   </div>;

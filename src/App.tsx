@@ -3630,8 +3630,11 @@ const sourceItemTooltip = (config: KpiPoolConfig, item: KpiSourceItem) => {
   const field = source?.fields.find((entry) => entry.id === item.fieldId);
   const symbols = sourceTransferSymbols(config, item);
   const countBy = countByResultDimensions(config, item);
+  const condition = item.transfer?.condition;
+  const conditionField = condition && source?.fields.find(entry => entry.id === condition.fieldId);
   const details = [
     ...(symbols ? [`Original · ${symbols.original.network} Link · ${symbols.original.latex}`, `Conflated · ${symbols.conflated.network} Link · ${symbols.conflated.latex}`] : []),
+    condition?.expression && conditionField ? `Count if ${condition.expression} (${condition.latex} = ${conditionField.name})` : '',
     sourceFieldDomainSummary(fieldDomain),
     countBy ? 'Type: Count' : field ? `Type: ${dataSourceFieldTypeLabels[field.dataType]}` : '',
     field?.meaning.trim(),
@@ -6700,7 +6703,8 @@ function DataSourceHeader({
                 : <span className="data-source-field-move-empty">No other table has the same spatial unit.</span>}
             {separated.weights > 0 && <small className="data-source-field-move-note">Choose a new same-table weight for {separated.weights === 1 ? 'one source transfer' : `${separated.weights} source transfers`} after this move.</small>}
             {separated.countBy > 0 && <small className="data-source-field-move-note">This move removes grouping fields from {separated.countBy === 1 ? 'one Count By transfer' : `${separated.countBy} Count By transfers`}.</small>}
-            {!separated.weights && !separated.countBy && <small className="data-source-field-move-note">{citedCount
+            {separated.conditions > 0 && <small className="data-source-field-move-note">Choose a new field for {separated.conditions === 1 ? 'one count condition' : `${separated.conditions} count conditions`} after this move. The condition expressions are preserved.</small>}
+            {!separated.weights && !separated.countBy && !separated.conditions && <small className="data-source-field-move-note">{citedCount
               ? `${citedCount} KPI source ${citedCount === 1 ? 'reference' : 'references'} will follow this field. LaTeX and formulas stay unchanged.`
               : 'The field will be appended to the selected table.'}</small>}
           </div>,
@@ -6808,6 +6812,7 @@ function KpiSourceGroupedSummary({
                         <span className="source-summary-field-name">{field.name}</span>
                         {source.isTransferWeight ? <span className="source-summary-dimension-badge">Weight</span> : null}
                         {source.isCountByField ? <span className="source-summary-dimension-badge">Count by</span> : null}
+                        {source.isCountConditionField ? <span className="source-summary-dimension-badge">Count IF</span> : null}
                         <SourceStatusBadge status={fieldStatus(field)} compact /><FieldFlags field={field} compact />
                         {source.scenarioSlot !== undefined ? <span className="source-summary-dimension-badge">{kpi.scenarioNames[source.scenarioSlot]}</span> : null}
                         {dimensionLabel ? <span className="source-summary-dimension-badge">by {dimensionLabel}</span> : null}
@@ -7604,11 +7609,12 @@ function KpiSourceEditor({
                     <div className="selected-source-group-heading"><Table2 size={13} aria-hidden="true" /><GroupedDataSourceDisplay config={config} source={dataSource} /></div>
                     {items.map(({ source, field }) => {
                       const dimensionLabel = sourceItemDimensions(config, source).map(dimension => dimension.name).join(', ');
-                      if (source.isTransferWeight || source.isCountByField) return <button key={source.id} type="button" className="transfer-weight-row"
+                      if (source.isTransferWeight || source.isCountByField || source.isCountConditionField) return <button key={source.id} type="button" className="transfer-weight-row"
                         title="View table field" onClick={() => editSelectedSource(source)}>
                         <span>{dimensionedSourceLabel(field.name, dimensionLabel)}</span>
                         {source.isTransferWeight && <span className="source-summary-dimension-badge">Weight</span>}
-                        {source.isCountByField && <span className="source-summary-dimension-badge">Count by</span>}<Eye size={12} />
+                        {source.isCountByField && <span className="source-summary-dimension-badge">Count by</span>}
+                        {source.isCountConditionField && <span className="source-summary-dimension-badge">Count IF</span>}<Eye size={12} />
                       </button>;
                       return renderSelectedSourceRow(source, dimensionedSourceLabel(field.name, dimensionLabel));
                     })}

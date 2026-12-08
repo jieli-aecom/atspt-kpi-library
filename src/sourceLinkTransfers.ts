@@ -17,7 +17,11 @@ export type TransferOperator = {
   label: string;
   requiresWeight: boolean;
   parameters: Parameter[];
+  optionalParameters?: ['IF'];
 };
+
+export const isPointCountOperator = (id?: unknown): id is 'P2L_COUNT' | 'P2L_COUNTBY' =>
+  id === 'P2L_COUNT' || id === 'P2L_COUNTBY';
 
 const statistics = {
   SUM: 'Sum',
@@ -34,7 +38,7 @@ const statistics = {
   CATW: 'Weighted dominant category'
 } as const;
 
-/** A fourth parameter identifies the weight or the ordered grouping fields for Count By. */
+/** Count and Count By append an optional IF condition after their required arguments. */
 export const transferOperators: TransferOperator[] = (Object.keys(transferGroups) as TransferGroup[]).flatMap((group) =>
   (Object.entries(statistics) as [keyof typeof statistics, string][]).flatMap(([statistic, label]) => {
     if ((statistic === 'COUNT' || statistic === 'COUNTBY') && group !== 'P2L') return [];
@@ -43,7 +47,8 @@ export const transferOperators: TransferOperator[] = (Object.keys(transferGroups
     const parameters: Parameter[] = [group === 'L2A' ? 'A' : 'T', group === 'P2L' ? 'P' : 'S', 'V'];
     if (requiresWeight) parameters.push('W');
     if (statistic === 'COUNTBY') parameters.push('G');
-    return [{ id: `${group}_${statistic}` as TransferOperatorId, group, label, requiresWeight, parameters }];
+    const id = `${group}_${statistic}` as TransferOperatorId;
+    return [{ id, group, label, requiresWeight, parameters, ...(isPointCountOperator(id) ? { optionalParameters: ['IF'] as ['IF'] } : {}) }];
   })
 );
 export const operatorById = new Map(transferOperators.map(operator => [operator.id, operator]));
@@ -82,6 +87,12 @@ export const citationTransferIssue = (config: ScaleConfig, table: DataSource | u
     if (!fields.length || fields.length !== transfer.groupByFieldIds?.length) {
       return 'Choose one or more distinct value-domain fields from the point table for Count By.';
     }
+  }
+  if (isPointCountOperator(operator.id) && transfer.condition) {
+    const { fieldId, latex, expression } = transfer.condition;
+    if (!table?.fields.some(field => field.id === fieldId)) return 'Choose a field from the point table for the IF condition.';
+    if (!latex.trim()) return 'Enter a LaTeX symbol for the IF condition field.';
+    if (!expression.trim()) return 'Enter the IF condition expression.';
   }
 };
 

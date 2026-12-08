@@ -5,6 +5,8 @@ import { runInNewContext } from 'node:vm';
 import React from 'react';
 import ts from 'typescript';
 import { createBlankConfig, createBlankKpi } from '../src/configSchema.ts';
+import { countByLabelLatex } from '../src/countByFormula.ts';
+import { latexReplacer } from '../src/globalDefinitions.ts';
 import * as transfers from '../src/linkTransfers.ts';
 import { linkNetworks, type AreaTransfer, type KpiDataFieldSource, type ResultLinkTransfer } from '../src/types.ts';
 
@@ -16,6 +18,7 @@ const compiled = ts.transpileModule(components + '\n({AreaTransferEditor, Displa
 }).outputText;
 const editors = runInNewContext(compiled, {
   ...transfers, React, linkNetworks, ArrowRight: 'svg', TransferOperatorPicker: 'operator-picker', TransferInputPicker: 'input-picker',
+  countByLabelLatex, latexReplacer, InlineMath: 'math-preview', useRef: () => ({ current: null }), useEffect: () => {},
   useState: () => [true, () => {}], useId: () => 'panel', ChevronDown: 'svg', X: 'svg'
 });
 
@@ -114,14 +117,14 @@ test('native OSM has no display transfer and still supports area transfers', () 
   assert.equal(kpi.displayTransfer, undefined);
 });
 
-test('Count By toggles eligible fields in selection order and clears grouping when switching operators', () => {
+function pointFixture() {
   const { config } = fixture();
   const point = config.dataSources[0];
   point.spatialUnit = 'Point';
   delete point.linkNetwork;
   const value = point.fields[0];
   point.fields.push(
-    { ...value, id: 'severity', name: 'Severity', dataType: 'enum' },
+    { ...value, id: 'severity', name: 'Severity', dataType: 'enum', preferredLatex: '' },
     { ...value, id: 'modes', name: 'Modes', dataType: 'collection', collectionItemType: 'enum' }
   );
   config.dataSources[1].fields.push({ ...value, id: 'remote', dataType: 'enum' });
@@ -132,10 +135,21 @@ test('Count By toggles eligible fields in selection order and clears grouping wh
   const render = () => {
     const nodes = elements(editors.SourceTransferEditor({ config, source: citation, onChange: (transfer: KpiDataFieldSource['transfer']) => { citation.transfer = transfer; } }));
     const group = nodes.find(node => node.type.name === 'CountByFields');
+    const filter = nodes.find(node => node.type.name === 'PointCountCondition');
+    const condition = filter ? elements(filter.type(filter.props)) : [];
     const controls = nodes.find(node => !!node.props.weightOptions);
     const inputs = elements(controls.type(controls.props));
-    return { picker: group && group.type(group.props).props, operator: inputs.find(node => node.type === 'operator-picker') };
+    return { picker: group && group.type(group.props).props, operator: inputs.find(node => node.type === 'operator-picker'),
+      toggle: condition.find(node => node.props.type === 'checkbox'), fields: condition.find(node => node.props.label === 'Condition field'),
+      alias: condition.find(node => node.props.onBlur), predicate: condition.find(node => node.props.value !== undefined),
+      preview: condition.find(node => node.type === 'math-preview') };
   };
+  const select = (id: string) => render().operator.props.onChange(transfers.transferOperators.find(operator => operator.id === id));
+  return { render, select, citation };
+}
+
+test('Count By toggles eligible fields in selection order and clears grouping when switching operators', () => {
+  const { render, citation, select } = pointFixture();
   const options = render().picker.options;
   assert.deepEqual(Array.from(options, (option: { id: string }) => option.id), ['severity', 'modes']);
   render().picker.onPick(options[1]);
@@ -144,7 +158,6 @@ test('Count By toggles eligible fields in selection order and clears grouping wh
   assert.equal(render().picker.selectionLabel, 'Modes, Severity');
   render().picker.onPick(options[1]);
   assert.equal(render().picker.selectionLabel, 'Severity');
-  const select = (id: string) => render().operator.props.onChange(transfers.transferOperators.find(operator => operator.id === id));
   select('P2L_COUNTBY');
   assert.equal(render().picker.selectionLabel, 'Severity');
   select('P2L_COUNT');
@@ -153,4 +166,43 @@ test('Count By toggles eligible fields in selection order and clears grouping wh
   select('P2L_COUNTBY');
   assert.equal(render().picker.selectedKeys.size, 0);
   assert.equal(citation.transfer!.weight, undefined);
+});
+
+test('Count and Count By share the optional condition and safely rename its local field symbol', () => {
+  const { render, citation, select } = pointFixture();
+  const setEnabled = (checked: boolean) => render().toggle.props.onChange({ target: { checked } });
+  const pick = (id: string) => {
+    const picker = render().fields.props;
+    picker.onPick(picker.options.find((option: { field: { id: string } }) => option.field.id === id));
+  };
+  select('P2L_COUNT');
+  assert.equal(render().fields, undefined);
+  setEnabled(true);
+  assert.equal(citation.transfer!.condition!.fieldId, citation.fieldId);
+  assert.equal(citation.transfer!.condition!.latex, 'w');
+  assert.deepEqual(Array.from(render().fields.props.options, (option: any) => option.field.id), ['w', 'severity', 'modes']);
+  pick('severity');
+  assert.equal(citation.transfer!.condition!.latex, 'Severity');
+  render().predicate.props.onChange({ target: { value: 'Severity > 0 + SeverityCode' } });
+  render().alias.props.onBlur({ currentTarget: { value: 's' } });
+  assert.equal(citation.transfer!.condition!.expression, 's > 0 + SeverityCode');
+  assert.equal(render().preview.props.math, 's > 0 + SeverityCode');
+  pick('modes');
+  assert.equal(citation.transfer!.condition!.latex, 's');
+  const predicate = { ...citation.transfer!.condition };
+  select('P2L_COUNTBY');
+  render().picker.onPick(render().picker.options[0]);
+  select('P2L_COUNTBY');
+  assert.deepEqual({ ...citation.transfer!.condition }, predicate);
+  assert.deepEqual(Array.from(citation.transfer!.groupByFieldIds!), ['severity']);
+  setEnabled(false);
+  assert.equal(citation.transfer!.condition, undefined);
+  assert.equal(render().picker.selectionLabel, 'Severity');
+  setEnabled(true);
+  select('P2L_COUNT');
+  assert.equal(citation.transfer!.condition!.fieldId, citation.fieldId);
+  assert.equal(citation.transfer!.groupByFieldIds, undefined);
+  select('P2L_SUM');
+  assert.equal(citation.transfer!.condition, undefined);
+  assert.equal(render().toggle, undefined);
 });

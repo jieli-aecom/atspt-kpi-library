@@ -213,6 +213,52 @@
   font-weight: 400;
 }
 
+.point-count-condition {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 3px 8px;
+  margin-top: 5px;
+}
+
+.point-count-condition-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #395d70;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.point-count-condition-toggle input {
+  margin: 0;
+}
+
+.point-count-condition-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(115px, 100%), 1fr));
+  flex: 1 1 280px;
+  min-width: 0;
+  gap: 4px 7px;
+}
+
+.point-count-condition-fields .latex-code-editor {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 27px;
+  padding: 4px 6px;
+  font-size: 11px;
+}
+
+.point-count-condition-preview {
+  grid-column: 1 / -1;
+  min-width: 0;
+  overflow-x: auto;
+  color: #344d5a;
+  font-size: 12px;
+}
+
 .link-transfer-field select,
 .link-transfer-field .source-table-quick-input {
   box-sizing: border-box;

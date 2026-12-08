@@ -43,6 +43,7 @@ test('the catalog includes the 28 deck endpoints and the two point-to-link count
     assert.deepEqual(operators.map(op => op.id).sort(), expected.map(stat => group + '_' + stat).sort());
     for (const op of operators) {
       assert.equal(op.requiresWeight, op.id.endsWith('W'));
+      assert.deepEqual(op.optionalParameters, op.id === 'P2L_COUNT' || op.id === 'P2L_COUNTBY' ? ['IF'] : undefined);
       const fourth = op.requiresWeight ? ['W'] : op.id === 'P2L_COUNTBY' ? ['G'] : [];
       assert.deepEqual(op.parameters, [group === 'L2A' ? 'A' : 'T', group === 'P2L' ? 'P' : 'S', 'V', ...fourth]);
     }
@@ -135,6 +136,82 @@ test('Count By reconciles deleted or retyped grouping fields, removes duplicates
   transfer.operator = 'P2L_COUNT';
   const plain = reconcileLinkTransfers(config).kpis[0].sources[0] as KpiDataFieldSource;
   assert.equal(plain.transfer?.groupByFieldIds, undefined);
+});
+
+test('both point counts append the authored IF after required arguments and retain unconditional signatures', () => {
+  const { config, kpi } = fixture();
+  const points = config.dataSources[1];
+  points.fields.push({ ...field('mode'), dataType: 'enum', options: ['Bus', 'Car'] });
+  kpi.linkNetwork = 'OSM';
+  const ref = (fieldId: string) => ({ type: 'dataField' as const, dataSourceId: points.id, fieldId });
+  for (const operator of ['P2L_COUNT', 'P2L_COUNTBY'] as const) {
+    const transfer: LinkTransfer = { operator, targetNetwork: 'OSM', ...(operator === 'P2L_COUNTBY' ? { groupByFieldIds: ['mode'] } : {}) };
+    const src = citation(points, transfer);
+    kpi.sources = [src];
+    const required = ['OSM', points.id, ref('v'), ...(operator === 'P2L_COUNTBY' ? [[ref('mode')]] : [])];
+    assert.deepEqual(sourceTransferCall(config, src)?.arguments, required);
+    for (const fieldId of [src.fieldId, 'w']) {
+      const condition = { fieldId, latex: ' x_{t} ', expression: ' x_{t} > 10 ' };
+      transfer.condition = condition;
+      assert.equal(linkConfigurationIssue(config), undefined);
+      const expected = [...required, { type: 'if', field: ref(fieldId), latex: condition.latex, expression: condition.expression }];
+      assert.deepEqual(sourceTransferCall(config, src)?.arguments, expected);
+      const saved = repairConfig(JSON.parse(JSON.stringify(prepareForExport(config)))).config;
+      const reloaded = saved.kpis[0].sources[0] as KpiDataFieldSource;
+      assert.deepEqual(reloaded.transfer?.condition, condition);
+      assert.deepEqual(sourceTransferCall(saved, reloaded)?.arguments, expected);
+    }
+  }
+});
+
+test('enabled IF drafts block saves and stay enabled after malformed import, missing fields, or reload', () => {
+  const { config, kpi } = fixture();
+  const points = config.dataSources[1];
+  const transfer: LinkTransfer = { operator: 'P2L_COUNT', targetNetwork: 'TMC' };
+  const src = citation(points, transfer);
+  kpi.sources = [src];
+  kpi.linkNetwork = 'OSM';
+  transfer.condition = { fieldId: '', latex: '', expression: '' };
+  assert.match(linkConfigurationIssue(config)!, /field.*IF/i);
+  assert.equal(sourceTransferCall(config, src), undefined);
+  transfer.condition = { fieldId: 'w', latex: ' ', expression: 'x>1' };
+  assert.match(linkConfigurationIssue(config)!, /symbol.*IF/i);
+  transfer.condition = { fieldId: 'w', latex: 'x', expression: '  ' };
+  assert.match(linkConfigurationIssue(config)!, /IF.*expression/i);
+  transfer.condition.expression = 'x>1';
+  points.fields = points.fields.filter(f => f.id !== 'w');
+  assert.match(linkConfigurationIssue(config)!, /field.*IF/i);
+  const saved = repairConfig(JSON.parse(JSON.stringify(prepareForExport(config)))).config;
+  const pending = saved.kpis[0].sources[0] as KpiDataFieldSource;
+  assert.deepEqual(pending.transfer?.condition, { fieldId: '', latex: 'x', expression: 'x>1' });
+  assert.equal(sourceTransferCall(saved, pending), undefined);
+  assert.match(linkConfigurationIssue(saved)!, /IF/);
+  for (const rawCondition of [null, { expression: 'x>2' }]) {
+    const imported = repairConfig({ ...config, kpis: [{ ...kpi, sources: [{ ...src, transfer: { ...transfer, condition: rawCondition } }] }] }).config;
+    const importedSource = imported.kpis[0].sources[0] as KpiDataFieldSource;
+    assert.deepEqual(importedSource.transfer?.condition, { fieldId: '', latex: '', expression: rawCondition?.expression ?? '' });
+    assert.equal(sourceTransferCall(imported, importedSource), undefined);
+    assert.match(linkConfigurationIssue(imported)!, /IF/);
+  }
+});
+
+test('only point count citations retain IF conditions, and upgrading an unconditional v64 count preserves its call', () => {
+  const { config, kpi } = fixture();
+  const condition = { fieldId: 'v', latex: 'n', expression: 'n>0' };
+  kpi.sources = [citation(config.dataSources[1], { targetNetwork: 'TDM', operator: 'P2L_SUM', condition })];
+  kpi.displayTransfer = Object.assign({ targetNetwork: 'OSM' as const, operator: 'L2L_AVG' as const }, { condition });
+  kpi.spatialScales.region = { ...kpi.spatialScales.region, applicable: true,
+    areaTransfer: Object.assign({ operator: 'L2A_MIN' as const }, { condition }) };
+  const clean = repairConfig(config).config.kpis[0];
+  assert.ok(!('condition' in (clean.sources[0] as KpiDataFieldSource).transfer!));
+  assert.ok(!('condition' in clean.displayTransfer!));
+  assert.ok(!('condition' in clean.spatialScales.region.areaTransfer!));
+  const src = citation(config.dataSources[1], { targetNetwork: 'TDM', operator: 'P2L_COUNT' });
+  kpi.sources = [src];
+  const old = { ...prepareForExport(config), schemaVersion: 64 };
+  const upgraded = repairConfig(old).config;
+  assert.deepEqual(upgraded, { ...old, schemaVersion: CURRENT_SCHEMA_VERSION });
+  assert.deepEqual(sourceTransferCall(upgraded, upgraded.kpis[0].sources[0] as KpiDataFieldSource), sourceTransferCall(config, src));
 });
 
 test('schema 59 upgrades without changing typed networks, configured OSM transfers, or saved equations', () => {

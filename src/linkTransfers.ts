@@ -1,14 +1,15 @@
 import {
   linkNetworks, spatialScaleKeys, type AreaTransfer, type SpatialScaleKey, type KpiDataFieldSource, type KpiMetric,
-  type KpiPoolConfig, type LinkNetwork, type TransferOperatorId, type TransferWeight
+  type CountConditionArgument, type KpiPoolConfig, type LinkNetwork, type TransferOperatorId, type TransferWeight
 } from './types.js';
-import { citationTransferIssue, countByDomainFields, fieldExists, operatorById, sourceTransferGroup, type TransferGroup } from './sourceLinkTransfers.js';
+import { citationTransferIssue, countByDomainFields, fieldExists, isPointCountOperator, operatorById, sourceTransferGroup, type TransferGroup } from './sourceLinkTransfers.js';
 import { resolveTransferInput, transferInputIssue, type ResolvedTransferInput } from './transferInput.js';
 export {
-  countByDomainFields, isCountByDomainField, isLinkNetwork, isTransferOperatorId, sourceSpatialLabel, sourceTransferGroup, sourceTransferIssue, transferGroups, transferOperators,
+  countByDomainFields, isCountByDomainField, isLinkNetwork, isPointCountOperator, isTransferOperatorId, sourceSpatialLabel, sourceTransferGroup, sourceTransferIssue, transferGroups, transferOperators,
   type TransferGroup, type TransferOperator
 } from './sourceLinkTransfers.js';
 export { defaultTransferInputLatex, resolveTransferInput, transferInputOptions, type TransferInputOption } from './transferInput.js';
+export type { CountCondition, CountConditionArgument } from './types.js';
 
 /** Keep transfer weights attached to named equation outputs when the author renames them. */
 export function mapEquationWeight<T extends { weight?: TransferWeight } | undefined>(
@@ -104,9 +105,10 @@ export const areaTransferIssue = (config: KpiPoolConfig, kpi: KpiMetric, scale: 
 
 type FieldArgument = Extract<TransferWeight, { type: 'dataField' }>;
 type TransferValue = FieldArgument | ResolvedTransferInput;
+type FourthArgument = TransferWeight | FieldArgument[] | CountConditionArgument;
 export type TransferCall = {
   operator: TransferOperatorId;
-  arguments: [targetLayerId: string, sourceLayerId: string, value: TransferValue, weightOrGroups?: TransferWeight | FieldArgument[]];
+  arguments: [targetLayerId: string, sourceLayerId: string, value: TransferValue, weightGroupsOrCondition?: FourthArgument, groupCondition?: CountConditionArgument];
 };
 
 /** Bind a catalog endpoint, including L2A endpoints whose target is an area layer. */
@@ -115,20 +117,26 @@ export const createTransferCall = (
   targetLayerId: string,
   sourceLayerId: string,
   value: TransferValue,
-  weightOrGroups?: TransferWeight | FieldArgument[]
+  extra?: FourthArgument,
+  groupCondition?: CountConditionArgument
 ): TransferCall | undefined => {
   const operator = operatorById.get(operatorId);
   if (!operator || !targetLayerId.trim() || !sourceLayerId.trim()) return;
+  if (groupCondition && (operatorId !== 'P2L_COUNTBY' || !Array.isArray(extra))) return;
+  const condition = extra && !Array.isArray(extra) && extra.type === 'if' ? extra : groupCondition;
+  if (condition && (!isPointCountOperator(operatorId) || condition.field.dataSourceId !== sourceLayerId ||
+    !condition.field.fieldId.trim() || !condition.latex.trim() || !condition.expression.trim())) return;
   const args: TransferCall['arguments'] = [targetLayerId, sourceLayerId, value];
   if (operator.requiresWeight) {
-    if (!weightOrGroups || Array.isArray(weightOrGroups)) return;
-    args.push(weightOrGroups);
+    if (!extra || Array.isArray(extra) || extra.type === 'if') return;
+    args.push(extra);
   } else if (operator.id === 'P2L_COUNTBY') {
-    if (!Array.isArray(weightOrGroups) || !weightOrGroups.length ||
-      weightOrGroups.some(field => field.dataSourceId !== sourceLayerId || !field.fieldId.trim()) ||
-      new Set(weightOrGroups.map(field => field.fieldId)).size !== weightOrGroups.length) return;
-    args.push(weightOrGroups);
+    if (!Array.isArray(extra) || !extra.length ||
+      extra.some(field => field.dataSourceId !== sourceLayerId || !field.fieldId.trim()) ||
+      new Set(extra.map(field => field.fieldId)).size !== extra.length) return;
+    args.push(extra);
   }
+  if (condition) args.push(condition);
   return { operator: operator.id, arguments: args };
 };
 
@@ -137,12 +145,18 @@ export const sourceTransferCall = (config: KpiPoolConfig, source: KpiDataFieldSo
   if (!source.transfer?.operator || !table || !table.fields.some(field => field.id === source.fieldId) ||
     citationTransferIssue(config, table, source.transfer)) return;
   const sourceLayerId = sourceTransferGroup(config, table) === 'P2L' ? table.id : table.linkNetwork;
-  const fourthArgument = source.transfer.operator === 'P2L_COUNTBY'
-    ? countByDomainFields(table, source.transfer).map((field): FieldArgument => ({ type: 'dataField', dataSourceId: table.id, fieldId: field.id }))
-    : source.transfer.weight;
-  if (sourceLayerId) return createTransferCall(source.transfer.operator, source.transfer.targetNetwork, sourceLayerId, {
-    type: 'dataField', dataSourceId: table.id, fieldId: source.fieldId
-  }, fourthArgument);
+  if (!sourceLayerId) return;
+  const fieldArgument = (fieldId: string): FieldArgument => ({ type: 'dataField', dataSourceId: table.id, fieldId });
+  const { operator, targetNetwork, condition } = source.transfer;
+  const filter: CountConditionArgument | undefined = isPointCountOperator(operator) && condition
+    ? { type: 'if', field: fieldArgument(condition.fieldId), latex: condition.latex, expression: condition.expression }
+    : undefined;
+  const value = fieldArgument(source.fieldId);
+  if (operator === 'P2L_COUNTBY') {
+    const groups = countByDomainFields(table, source.transfer).map(field => fieldArgument(field.id));
+    return createTransferCall(operator, targetNetwork, sourceLayerId, value, groups, filter);
+  }
+  return createTransferCall(operator, targetNetwork, sourceLayerId, value, filter ?? source.transfer.weight);
 };
 
 export const displayTransferCall = (config: KpiPoolConfig, kpi: KpiMetric): TransferCall | undefined => {
@@ -180,6 +194,11 @@ const reconcileTransfer = <T extends AreaTransfer>(transfer: T, group: TransferG
 };
 
 function reconcileResultTransfer<T extends AreaTransfer>(config: KpiPoolConfig, kpi: KpiMetric, transfer: T, group: 'L2L' | 'L2A'): T {
+  if ('condition' in transfer) {
+    const clean = { ...transfer };
+    delete clean.condition;
+    transfer = clean;
+  }
   const selection = transfer.sourceNetwork && transfer.sourceNetwork !== kpi.linkNetwork ? clearResultBinding(transfer) : transfer;
   const network = resultTransferNetwork(kpi, selection);
   return reconcileTransfer(selection, group, resultWeightExists(config, kpi, network, selection.weight));
@@ -277,6 +296,12 @@ export const reconcileLinkTransfers = (config: KpiPoolConfig, warnings?: string[
         return rest;
       }
       let updated = reconcileTransfer(source.transfer, group, fieldExists(table, source.transfer.weight));
+      if (updated.condition && !isPointCountOperator(updated.operator)) {
+        updated = { ...updated };
+        delete updated.condition;
+      } else if (updated.condition?.fieldId && !table?.fields.some(field => field.id === updated.condition?.fieldId)) {
+        updated = { ...updated, condition: { ...updated.condition, fieldId: '' } };
+      }
       if (updated.groupByFieldIds !== undefined) {
         const ids = countByDomainFields(table, updated).map(field => field.id);
         if (!ids.length) {
