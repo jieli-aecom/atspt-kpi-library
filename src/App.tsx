@@ -91,6 +91,7 @@ import { canMoveTableField, moveTableField, separatedTransferWeightCount } from 
 import { AreaTransferEditor, DisplayTransferEditor, SourceTransferEditor } from './LinkTransferEditors';
 import { FloatingOptionList } from './FloatingOptionList';
 import { citationFormulaOptions, kpiSymbolReplacer, sourceTransferSymbols, updateSourceTransfer } from './sourceTransferSymbols';
+import { operatorById } from './sourceLinkTransfers';
 import { effectiveKpiSources, transferWeightFields } from './kpiSourceDependencies';
 import {
   areaTransferIssue, displayTransferCall, mapEquationWeight, mapTransferExpressions, reconcileLinkTransfers, resolveTransferInput,
@@ -2253,6 +2254,21 @@ function SpatialScaleBadges({
   });
   const badgeScales = applicableScales.filter(scale => !summaryScales.includes(scale));
   const displayCall = displayTransferCall(config, kpi);
+  const describeOperator = (transfer: AreaTransfer) => {
+    const operator = transfer.operator && operatorById.get(transfer.operator);
+    if (!operator) return 'Choose a link-to-area operator';
+    const weight = operator.requiresWeight ? transfer.weight : undefined;
+    let weightLabel: ReactNode;
+    if (weight?.type === 'dataField') {
+      const table = config.dataSources.find(table => table.id === weight.dataSourceId);
+      const field = table?.fields.find(field => field.id === weight.fieldId);
+      if (field) weightLabel = <span title={table?.name}>{field.name}</span>;
+    } else if (weight?.type === 'equation' && weight.leftExpression.trim()) {
+      weightLabel = <InteractiveFormulaPreview config={config} kpi={kpi} inline
+        item={transferExpressionItem(weight.leftExpression)} onSemanticTarget={onSemanticTarget} />;
+    }
+    return <>{operator.label}{weightLabel && <> (by {weightLabel})</>}</>;
+  };
   const previewResult = (transfer?: AreaTransfer) => {
     const expression = transfer?.postExpression?.trim() || transfer?.resultLatex?.trim();
     return expression ? <InteractiveFormulaPreview config={config} kpi={kpi} inline item={transferExpressionItem(expression)}
@@ -2272,9 +2288,10 @@ function SpatialScaleBadges({
             const name = config.spatialScaleDefinitions[scale].name;
             if (scale === 'link' && value.isBasicUnit && kpi.linkNetwork) {
               const label = `${kpi.linkNetwork} ${name}`;
-              return displayCall
-                ? <div className="scale-display-path" key={scale} title={displayCall.operator}>
-                    <span className="scale-badge is-on is-basic">{label}</span>{' '}<span>to OSM {name}</span>
+              return displayCall && kpi.displayTransfer
+                ? <div className="scale-display-path" key={scale}>
+                    <span className="scale-badge is-on is-basic">{label}</span>{' '}
+                    <div className="scale-transfer-method">to OSM {name} via {describeOperator(kpi.displayTransfer)}</div>
                     {previewResult(kpi.displayTransfer)}
                   </div>
                 : <span className="scale-badge is-on is-basic" key={scale}>{label}</span>;
@@ -2299,7 +2316,8 @@ function SpatialScaleBadges({
             </span>
             {value.areaTransfer
               ? <div className="scale-operator-summary" title={issue ?? transferTitle}>
-                  {issue ? <AlertTriangle size={11} aria-label={issue} /> : null}{value.areaTransfer.operator ?? 'Choose L2A operator'}
+                  {issue ? <AlertTriangle size={11} aria-label={issue} /> : null}
+                  <div className="scale-transfer-method">{describeOperator(value.areaTransfer)}</div>
                   {!issue && previewResult(value.areaTransfer)}
                 </div>
               : <InteractiveFormulaPreview config={config} kpi={kpi} item={spatialScaleFormulaItem(config, scale, value)} onSemanticTarget={onSemanticTarget} />}

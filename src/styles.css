@@ -5041,15 +5041,27 @@ h1 {
 }
 
 .scale-display-path {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 2px 4px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   color: #415f6a;
   font-size: 11px;
 }
 
-.scale-display-path > span { white-space: nowrap; }
+.scale-display-path > .scale-badge { white-space: nowrap; }
+
+.scale-transfer-method { display: inline; }
+
+.scale-transfer-method .interactive-inline-formula {
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.scale-display-path > .interactive-inline-formula {
+  display: inline-block;
+  vertical-align: middle;
+  margin-inline-start: 4px;
+}
 
 .scale-aggregation-summary {
   display: grid;
