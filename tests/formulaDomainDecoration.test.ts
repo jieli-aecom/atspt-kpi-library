@@ -8,9 +8,11 @@ import { defaultSpatialScaleDefinitions, spatialScaleDefinitionKeys, genericSpat
 import { indexedScaleLatex } from '../src/globalDefinitions.ts';
 import { createBlankConfig } from '../src/configSchema.ts';
 import { kpiCatalogChangeAffectsRow } from '../src/kpiCatalogChanges.ts';
-import { transferWeightFields } from '../src/kpiSourceDependencies.ts';
+import { transferFieldDependencies } from '../src/kpiSourceDependencies.ts';
 import { resolveTransferInput } from '../src/linkTransfers.ts';
 import { citationFormulaOptions } from '../src/sourceTransferSymbols.ts';
+import { countByFormulaNotation, countByLabelLatex, countByResultDimensions } from '../src/countByFormula.ts';
+import type { DataSourceField, KpiDataFieldSource } from '../src/types.ts';
 
 // Exercise the actual renderer without mounting the application's browser UI.
 const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
@@ -20,7 +22,7 @@ const compiled = ts.transpileModule(`${renderer}
 function getDomainTokens(config, kpi) { ${domainTokens} return fieldDomainTokens; }
 ({ decorateFormulaTokens, getDomainTokens, formulaTokenTarget, spatialScaleFormulaTokens, unusedKpiSourceIds, sourceFormulaTokens });`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 const { decorateFormulaTokens, getDomainTokens, formulaTokenTarget, spatialScaleFormulaTokens, unusedKpiSourceIds, sourceFormulaTokens } = runInNewContext(compiled, {
-  transferWeightFields, citationFormulaOptions, resolveTransferInput,
+  transferFieldDependencies, citationFormulaOptions, resolveTransferInput, countByFormulaNotation, countByLabelLatex,
   katex, spatialScaleKeys: [], spatialScaleLabels: {}, genericSpatialUnits, spatialScaleDefinitionKeys, indexedScaleLatex,
   useMemo: (fn: () => unknown) => fn(),
   formulaFieldDomains: (config: { domains: unknown[] }) => config.domains,
@@ -39,7 +41,7 @@ const render = (formula: string, semanticTokens: unknown[]) => {
 const collectorCode = app.slice(app.indexOf('type FormulaFieldDomain ='), app.indexOf('\nfunction DataSourceHeader('));
 const collectDomains = runInNewContext(ts.transpileModule(`${collectorCode}\nformulaFieldDomains;`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022 }
-}).outputText);
+}).outputText, { countByResultDimensions });
 
 test('lookup input and output domains decorate without custom sources or added KPI dimensions', () => {
   const config = createBlankConfig();
@@ -108,6 +110,59 @@ test('lookup-local options remain traceable without inventing a global domain', 
   assert.equal(token.target.sourceId, 'lookup-source');
   assert.match(render('Factor(RegularVehicle)', semanticTokens), /formula-dimension-token/);
   assert.equal(semanticTokens.some((entry: { latex: string }) => entry.latex === 'Customdomain'), false);
+});
+
+test('a Count By result exposes only the ordered grouping domains and highlights their names and values inside a link subscript', () => {
+  const config = createBlankConfig();
+  config.valueEnums = [{ id: 'severity', name: 'Injury Class', options: ['Fatal', 'Unknown'] }];
+  const field = (id: string, name: string, options: string[], extra: Partial<DataSourceField> = {}): DataSourceField => ({
+    id, name, options, dataType: 'enum', preferredLatex: '', details: '', meaning: '', status: 'Ready', valueUnit: '', preprocessingNeeded: false, ...extra
+  });
+  config.dataSources = [{ id: 'crashes', name: 'Crashes', spatialUnit: 'Point', fieldGroups: [], fields: [
+    field('value', 'Events', ['RawOnly'], { dataType: 'collection', collectionItemType: 'enum' }),
+    field('severity', 'Severity', ['Superseded'], { enumId: 'severity' }),
+    field('mode', 'Travel Mode', ['Walk', 'Public Transport', 'Unknown'])
+  ] }];
+  const source: KpiDataFieldSource = { id: 'count', type: 'dataField', dataSourceId: 'crashes', fieldId: 'value', latex: 'Events_{Point}',
+    transfer: { operator: 'P2L_COUNTBY', targetNetwork: 'TDM', groupByFieldIds: ['mode', 'severity'] } };
+  const kpi = { sources: [source] };
+  const domains = collectDomains(config, kpi);
+  assert.deepEqual(Array.from(domains, (d: any) => d.name), ['Travel Mode', 'Injury Class']);
+  assert.deepEqual(countByResultDimensions(config, source)?.map(d => [d.name, d.options]),
+    [['Travel Mode', ['Walk', 'Public Transport', 'Unknown']], ['Severity', ['Fatal', 'Unknown']]]);
+  const domainTokens = getDomainTokens({ domains }, kpi);
+  assert.ok(!domainTokens.some((t: any) => t.latex === 'RawOnly' || t.latex === 'Superseded'));
+  assert.equal(countByFormulaNotation(config, source)?.latex, 'Events_{Link, TravelMode, Severity}');
+  for (const expression of ['Events_{Link, TravelMode, Severity}', 'Events_{Link,Walk,Fatal}', 'Events_{Point,Walk,InjuryClass}',
+    String.raw`Events_{Link,\text{Public Transport},Unknown}`]) {
+    const result = decorateFormulaTokens(expression, [...sourceFormulaTokens(config, source), ...domainTokens]);
+    assert.match(result.decorated, /formula-source-token/);
+    assert.doesNotMatch(result.decorated, /formula-collection-token/);
+    assert.equal((result.decorated.match(/formula-dimension-token/g) ?? []).length, 2);
+    for (const token of result.tokens.filter((t: any) => t.kind === 'dimension')) {
+      assert.equal(formulaTokenTarget(token, { kind: 'source', sourceId: 'count' })?.sourceId, 'count');
+    }
+    assert.doesNotThrow(() => render(expression, [...sourceFormulaTokens(config, source), ...domainTokens]));
+  }
+  config.spatialScaleDefinitions.link = { name: 'Road segment', latex: 'Seg' };
+  assert.equal(countByFormulaNotation(config, source)?.latex, 'Events_{Seg, TravelMode, Severity}');
+  assert.equal(countByFormulaNotation(config, { ...source, latex: 'C_{Seg, TravelMode, Severity}' })?.latex, 'C_{Seg, TravelMode, Severity}');
+  const punctuation = ['VEH_BODY_TYPE', 'A&B', 'Class {x}', '50%', 'A ~ B', 'A^B', String.raw`C\D`];
+  for (const label of punctuation) assert.doesNotThrow(() => katex.renderToString(countByLabelLatex(label), { throwOnError: true }));
+  assert.equal(source.latex, 'Events_{Point}');
+  assert.equal(countByResultDimensions(config, { ...source, transfer: { ...source.transfer!, groupByFieldIds: ['missing'] } }), undefined);
+});
+
+test('identical option labels across domains retain each source for nested click routing', () => {
+  const domains = [
+    { name: 'Travel Mode', options: ['Unknown'], sourceIds: ['count'], groupingFields: ['Travel Mode'] },
+    { name: 'Weather', options: ['Unknown'], sourceIds: ['weather'] }
+  ];
+  const kpi = { sources: [{ id: 'count' }, { id: 'weather' }] };
+  const token = decorateFormulaTokens('Unknown', getDomainTokens({ domains }, kpi)).tokens[0];
+  assert.match(token.label, /Travel Mode/);
+  assert.match(token.label, /Weather/);
+  for (const sourceId of ['weather', 'count']) assert.equal(formulaTokenTarget(token, { kind: 'source', sourceId }).sourceId, sourceId);
 });
 
 test('plain and indexed scales, including generic Zone, trace to the scale controller inside field references', () => {

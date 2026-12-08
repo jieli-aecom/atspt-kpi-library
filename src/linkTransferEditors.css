@@ -204,8 +204,13 @@
   flex: 0 1 218px;
 }
 
-.link-transfer-weight {
+.link-transfer-field-picker {
   flex: 1 1 185px;
+}
+
+.grouping-field-count {
+  color: #647984;
+  font-weight: 400;
 }
 
 .link-transfer-field select,
@@ -228,16 +233,16 @@
   box-shadow: 0 0 0 1px #537e92;
 }
 
-.link-transfer-weight .source-table-quick-input input {
+.link-transfer-field-picker .source-table-quick-input input {
   text-overflow: ellipsis;
 }
 
-.link-transfer-weight .source-table-quick-input input:focus {
+.link-transfer-field-picker .source-table-quick-input input:focus {
   outline: none;
   box-shadow: none;
 }
 
-.link-transfer-weight-toggle {
+.link-transfer-field-toggle {
   display: grid;
   place-items: center;
   flex: 0 0 20px;
@@ -250,11 +255,11 @@
   color: #657783;
 }
 
-.link-transfer-weight-toggle:hover {
+.link-transfer-field-toggle:hover {
   background: #eaf3f6;
 }
 
-.link-transfer-weight .source-table-quick-options {
+.link-transfer-field-picker .source-table-quick-options {
   margin: 0;
   text-align: left;
   font-weight: 400;

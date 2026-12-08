@@ -7,18 +7,28 @@ type SourceSelection = {
   spatialScales?: KpiMetric['spatialScales'];
   linkNetwork?: KpiMetric['linkNetwork'];
 };
-type FieldWeight = Extract<TransferWeight, { type: 'dataField' }>;
-export type EffectiveKpiSource = KpiSourceItem & { isTransferWeight?: true };
+type FieldRef = Extract<TransferWeight, { type: 'dataField' }>;
+type TransferFieldRole = 'isTransferWeight' | 'isCountByField';
+type TransferFieldRoles = Partial<Record<TransferFieldRole, true>>;
+export type EffectiveKpiSource = KpiSourceItem & TransferFieldRoles;
 
-const fieldKey = (field: FieldWeight) => JSON.stringify([field.dataSourceId, field.fieldId]);
+const fieldKey = (field: FieldRef) => JSON.stringify([field.dataSourceId, field.fieldId]);
 
-export function transferWeightFields(kpi: SourceSelection): FieldWeight[] {
-  const fields = new Map<string, FieldWeight>();
-  const add = (weight?: TransferWeight) => {
-    if (weight?.type === 'dataField') fields.set(fieldKey(weight), weight);
+export function transferFieldDependencies(kpi: SourceSelection) {
+  const fields = new Map<string, FieldRef & TransferFieldRoles>();
+  const add = (field?: TransferWeight, role: TransferFieldRole = 'isTransferWeight') => {
+    if (field?.type !== 'dataField') return;
+    const key = fieldKey(field);
+    fields.set(key, { ...field, ...fields.get(key), [role]: true });
   };
   for (const source of kpi.sources) {
-    if (source.type === 'dataField') add(source.transfer?.weight);
+    if (source.type !== 'dataField') continue;
+    add(source.transfer?.weight);
+    if (source.transfer?.operator === 'P2L_COUNTBY') {
+      for (const fieldId of source.transfer.groupByFieldIds ?? []) {
+        add({ type: 'dataField', dataSourceId: source.dataSourceId, fieldId }, 'isCountByField');
+      }
+    }
   }
   const display = kpi.displayTransfer;
   if (display?.weight && kpi.linkNetwork !== 'OSM' && resultTransferNetwork(kpi, display)) add(display.weight);
@@ -33,18 +43,19 @@ export function transferWeightFields(kpi: SourceSelection): FieldWeight[] {
   return [...fields.values()];
 }
 
-/** Include table fields used only for weighting without adding editable KPI source rows. */
+/** Include grouping and weight fields without duplicating editable citations. */
 export function effectiveKpiSources(kpi: SourceSelection): readonly EffectiveKpiSource[] {
-  const weights = transferWeightFields(kpi);
-  if (!weights.length) return kpi.sources;
+  const fields = transferFieldDependencies(kpi);
+  if (!fields.length) return kpi.sources;
 
   const selected = new Set(kpi.sources.flatMap((source) => source.type === 'dataField' ? [fieldKey(source)] : []));
   const usedIds = new Set(kpi.sources.map((source) => source.id));
-  const implicit = weights.filter((weight) => !selected.has(fieldKey(weight))).map((weight) => {
-    let id = `transfer-weight:${fieldKey(weight)}`;
-    while (usedIds.has(id)) id += '-weight';
+  const implicit = fields.filter((field) => !selected.has(fieldKey(field))).map((field) => {
+    const role = field.isTransferWeight ? 'weight' : 'group';
+    let id = `transfer-${role}:${fieldKey(field)}`;
+    while (usedIds.has(id)) id += `-${role}`;
     usedIds.add(id);
-    return { ...weight, id, latex: '', isTransferWeight: true as const };
+    return { ...field, id, latex: '' };
   });
   return [...kpi.sources, ...implicit];
 }

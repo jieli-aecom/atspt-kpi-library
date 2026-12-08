@@ -1,5 +1,5 @@
 import {
-  linkNetworks, sourceTableUnit, type DataSource, type KpiDataFieldSource, type KpiPoolConfig,
+  linkNetworks, sourceTableUnit, type DataSource, type DataSourceField, type KpiDataFieldSource, type KpiPoolConfig,
   type LinkNetwork, type LinkTransfer, type TransferOperatorId, type TransferWeight
 } from './types.js';
 
@@ -9,7 +9,7 @@ export const transferGroups = {
   L2A: 'Link to area'
 } as const;
 export type TransferGroup = keyof typeof transferGroups;
-type Parameter = 'T' | 'P' | 'S' | 'A' | 'V' | 'W';
+type Parameter = 'T' | 'P' | 'S' | 'A' | 'V' | 'W' | 'G';
 
 export type TransferOperator = {
   id: TransferOperatorId;
@@ -22,6 +22,7 @@ export type TransferOperator = {
 const statistics = {
   SUM: 'Sum',
   COUNT: 'Count',
+  COUNTBY: 'Count By',
   AVG: 'Average',
   INVAVG: 'Inverse average',
   MIN: 'Minimum',
@@ -33,14 +34,15 @@ const statistics = {
   CATW: 'Weighted dominant category'
 } as const;
 
-/** Parameter order follows the transfer API: target, source, value and optional weight. */
+/** A fourth parameter identifies the weight or the ordered grouping fields for Count By. */
 export const transferOperators: TransferOperator[] = (Object.keys(transferGroups) as TransferGroup[]).flatMap((group) =>
   (Object.entries(statistics) as [keyof typeof statistics, string][]).flatMap(([statistic, label]) => {
-    if (statistic === 'COUNT' && group !== 'P2L') return [];
+    if ((statistic === 'COUNT' || statistic === 'COUNTBY') && group !== 'P2L') return [];
     if (group === 'P2L' && (statistic === 'INVAVG' || statistic === 'INVAVGW')) return [];
     const requiresWeight = statistic.endsWith('W');
     const parameters: Parameter[] = [group === 'L2A' ? 'A' : 'T', group === 'P2L' ? 'P' : 'S', 'V'];
     if (requiresWeight) parameters.push('W');
+    if (statistic === 'COUNTBY') parameters.push('G');
     return [{ id: `${group}_${statistic}` as TransferOperatorId, group, label, requiresWeight, parameters }];
   })
 );
@@ -58,6 +60,15 @@ export const sourceTransferGroup = (config: ScaleConfig, table?: DataSource): 'L
 export const fieldExists = (table: DataSource | undefined, weight: TransferWeight | undefined) =>
   weight?.type === 'dataField' && table?.id === weight.dataSourceId && !!table?.fields.some(field => field.id === weight.fieldId);
 
+export const isCountByDomainField = (field: DataSourceField): boolean =>
+  field.dataType === 'enum' || (field.dataType === 'collection' && field.collectionItemType === 'enum');
+
+export function countByDomainFields(table?: DataSource, transfer?: LinkTransfer): DataSourceField[] {
+  if (table?.spatialUnit !== 'Point' || transfer?.operator !== 'P2L_COUNTBY' || !Array.isArray(transfer.groupByFieldIds)) return [];
+  const fields = new Map(table.fields.filter(isCountByDomainField).map(field => [field.id, field]));
+  return [...new Set(transfer.groupByFieldIds)].flatMap(id => fields.get(id) ?? []);
+}
+
 export const citationTransferIssue = (config: ScaleConfig, table: DataSource | undefined, transfer: LinkTransfer): string | undefined => {
   const group = sourceTransferGroup(config, table);
   if (!group) return 'Choose a point or link source.';
@@ -66,6 +77,12 @@ export const citationTransferIssue = (config: ScaleConfig, table: DataSource | u
   const operator = transfer.operator && operatorById.get(transfer.operator);
   if (!operator || operator.group !== group) return `Choose a ${group} transfer operator.`;
   if (operator.requiresWeight && !fieldExists(table, transfer.weight)) return 'Choose a weight field from the source table.';
+  if (operator.id === 'P2L_COUNTBY') {
+    const fields = countByDomainFields(table, transfer);
+    if (!fields.length || fields.length !== transfer.groupByFieldIds?.length) {
+      return 'Choose one or more distinct value-domain fields from the point table for Count By.';
+    }
+  }
 };
 
 export const sourceSpatialLabel = (config: ScaleConfig, table?: DataSource, transfer?: LinkTransfer): string => {

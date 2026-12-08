@@ -313,12 +313,16 @@ function formatExcelTransferValue(value: TransferCall['arguments'][2], { config,
 }
 
 function formatExcelTransfer(call: TransferCall, context: ExcelTransferContext, areaName?: string): string {
-  const [target, source, value, weight] = call.arguments;
+  const [target, source, value, extra] = call.arguments;
   const { tables } = context;
   const sourceArg = call.operator.startsWith('P2L_') ? `P=${tables.get(source)?.name || source}` : `S=${source}`;
   const valueName = formatExcelTransferValue(value, context);
   const args = [areaName === undefined ? `T=${target}` : `A=${areaName}`, sourceArg, `V=${valueName}`];
-  if (weight) args.push(`W=${weight.type === 'equation' ? `Equation (${weight.leftExpression})` : fieldName(tables, weight)}`);
+  if (Array.isArray(extra)) {
+    args.push(`G=[${extra.map(field => fieldName(tables, field)).join(', ')}]`);
+  } else if (extra) {
+    args.push(`W=${extra.type === 'equation' ? `Equation (${extra.leftExpression})` : fieldName(tables, extra)}`);
+  }
   return `${call.operator}(${args.join(', ')})`;
 }
 
@@ -387,6 +391,7 @@ export const buildKpiExcelRows = (
           label = [group?.name, table?.name ?? 'Missing table', field?.name ?? 'Missing field'].filter(Boolean).join(' · ');
           if (table && (table.linkNetwork || source.transfer)) label += ` by ${sourceSpatialLabel(config, table, source.transfer)}`;
           if (source.isTransferWeight) label += ' (transfer weight)';
+          if (source.isCountByField) label += ' (count by)';
           status = fieldStatus(field);
           break;
         }

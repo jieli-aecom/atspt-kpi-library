@@ -87,12 +87,13 @@ import { buildTableSchemaJsonExport } from './tableSchemaJsonExport';
 import { TableDiagram } from './TableDiagram';
 import { KpiSupportDialog, KpiSupportSummary } from './KpiSupportView';
 import type { SupportTarget } from './kpiSupport';
-import { canMoveTableField, moveTableField, separatedTransferWeightCount } from './tableFieldMove';
+import { canMoveTableField, moveTableField, separatedTransferFields } from './tableFieldMove';
 import { AreaTransferEditor, DisplayTransferEditor, SourceTransferEditor } from './LinkTransferEditors';
 import { FloatingOptionList } from './FloatingOptionList';
 import { citationFormulaOptions, kpiSymbolReplacer, sourceTransferSymbols, updateSourceTransfer } from './sourceTransferSymbols';
+import { countByFormulaNotation, countByLabelLatex, countByResultDimensions } from './countByFormula';
 import { operatorById } from './sourceLinkTransfers';
-import { effectiveKpiSources, transferWeightFields } from './kpiSourceDependencies';
+import { effectiveKpiSources, transferFieldDependencies } from './kpiSourceDependencies';
 import {
   areaTransferIssue, displayTransferCall, mapEquationWeight, mapTransferExpressions, reconcileLinkTransfers, resolveTransferInput,
   sourceSpatialLabel, sourceTransferIssue, supportsAreaTransfer, withBasicLinkNetwork
@@ -3530,6 +3531,8 @@ const sourceItemDimensions = (config: KpiPoolConfig, item: KpiSourceItem): DataS
     return config.kpis.find((kpi) => kpi.id === item.kpiId)?.dimensions ?? [];
   }
   if (item.type !== 'dataField') return [];
+  const countBy = countByResultDimensions(config, item);
+  if (countBy) return countBy;
   const source = config.dataSources.find((entry) => entry.id === item.dataSourceId);
   return source?.fieldGroups.find((group) => group.fieldIds.includes(item.fieldId))?.dimensions ?? [];
 };
@@ -3556,7 +3559,7 @@ type SourceFieldDomain = {
 };
 
 const sourceItemFieldDomain = (config: KpiPoolConfig, item: KpiSourceItem): SourceFieldDomain | undefined => {
-  if (item.type !== 'dataField') return undefined;
+  if (item.type !== 'dataField' || countByResultDimensions(config, item)) return undefined;
   const source = config.dataSources.find((entry) => entry.id === item.dataSourceId);
   const field = source?.fields.find((entry) => entry.id === item.fieldId);
   const isDomain = field?.dataType === 'enum' || (field?.dataType === 'collection' && field.collectionItemType === 'enum');
@@ -3593,8 +3596,7 @@ const sourceItemLabel = (config: KpiPoolConfig, item: KpiSourceItem) => {
   }
   const source = config.dataSources.find((entry) => entry.id === item.dataSourceId);
   const field = source?.fields.find((entry) => entry.id === item.fieldId);
-  const group = source?.fieldGroups.find((entry) => entry.fieldIds.includes(item.fieldId));
-  const dimensionNames = group?.dimensions.map((dimension) => dimension.name.trim()).filter(Boolean) ?? [];
+  const dimensionNames = sourceItemDimensions(config, item).map((dimension) => dimension.name.trim()).filter(Boolean);
   const sourceName = source ? groupedDataSourceLabel(config, source, item.transfer) : 'Missing source';
   return `${sourceName} / ${dimensionedSourceLabel(field?.name ?? 'Missing field', dimensionNames.join(', '))}`;
 };
@@ -3627,12 +3629,13 @@ const sourceItemTooltip = (config: KpiPoolConfig, item: KpiSourceItem) => {
   const source = config.dataSources.find((entry) => entry.id === item.dataSourceId);
   const field = source?.fields.find((entry) => entry.id === item.fieldId);
   const symbols = sourceTransferSymbols(config, item);
+  const countBy = countByResultDimensions(config, item);
   const details = [
     ...(symbols ? [`Original · ${symbols.original.network} Link · ${symbols.original.latex}`, `Conflated · ${symbols.conflated.network} Link · ${symbols.conflated.latex}`] : []),
     sourceFieldDomainSummary(fieldDomain),
-    field ? `Type: ${dataSourceFieldTypeLabels[field.dataType]}` : '',
+    countBy ? 'Type: Count' : field ? `Type: ${dataSourceFieldTypeLabels[field.dataType]}` : '',
     field?.meaning.trim(),
-    field?.valueUnit ? `Unit: ${field.valueUnit}` : ''
+    !countBy && field?.valueUnit ? `Unit: ${field.valueUnit}` : ''
   ].filter(Boolean);
   return [...dimensionDetails, ...details].length ? `${label}\n${[...dimensionDetails, ...details].join('\n')}` : label;
 };
@@ -3704,14 +3707,7 @@ const formulaDimensions = (config: KpiPoolConfig, kpi: KpiMetric): DataSourceFie
   const combined = new Map<string, DataSourceFieldDimension>();
   const dimensions = [
     ...kpi.dimensions,
-    ...kpi.sources.flatMap((source) => {
-      if (source.type === 'kpi') {
-        return config.kpis.find((entry) => entry.id === source.kpiId)?.dimensions ?? [];
-      }
-      if (source.type !== 'dataField') return [];
-      const dataSource = config.dataSources.find((entry) => entry.id === source.dataSourceId);
-      return dataSource?.fieldGroups.find((group) => group.fieldIds.includes(source.fieldId))?.dimensions ?? [];
-    })
+    ...kpi.sources.flatMap(source => sourceItemDimensions(config, source))
   ];
   dimensions.forEach((dimension) => {
     const key = dimension.name.trim().toLocaleLowerCase();
@@ -3740,6 +3736,7 @@ type FormulaFieldDomain = {
   enumId?: string;
   options: string[];
   sourceIds: string[];
+  groupingFields?: string[];
 };
 
 const formulaFieldDomainsCache = new WeakMap<KpiMetric, { config: KpiPoolConfig; value: FormulaFieldDomain[] }>();
@@ -3748,19 +3745,22 @@ const formulaFieldDomains = (config: KpiPoolConfig, kpi: KpiMetric): FormulaFiel
   const cached = formulaFieldDomainsCache.get(kpi);
   if (cached?.config === config) return cached.value;
   const domains = new Map<string, FormulaFieldDomain>();
-  const addDomain = (sourceId: string, localKey: string, enumId: string | undefined, options: string[]) => {
+  const addDomain = (sourceId: string, localKey: string, enumId: string | undefined, options: string[], groupingField?: string) => {
     const globalDomain = enumId ? config.valueEnums.find((definition) => definition.id === enumId) : undefined;
     const key = globalDomain ? `global:${globalDomain.id}` : localKey;
     const existing = domains.get(key);
     if (existing) {
       if (!existing.sourceIds.includes(sourceId)) existing.sourceIds.push(sourceId);
+      if (groupingField && !existing.groupingFields?.includes(groupingField)) existing.groupingFields = [...(existing.groupingFields ?? []), groupingField];
+      if (groupingField && !globalDomain) existing.name = groupingField;
     } else {
       domains.set(key, {
         key,
-        name: globalDomain?.name.trim() || 'Custom domain',
+        name: globalDomain?.name.trim() || groupingField || 'Custom domain',
         enumId: globalDomain?.id,
         options: [...(globalDomain?.options ?? options)],
-        sourceIds: [sourceId]
+        sourceIds: [sourceId],
+        ...(groupingField ? { groupingFields: [groupingField] } : {})
       });
     }
   };
@@ -3775,6 +3775,12 @@ const formulaFieldDomains = (config: KpiPoolConfig, kpi: KpiMetric): FormulaFiel
       return;
     }
     if (source.type !== 'dataField') return;
+    const countBy = countByResultDimensions(config, source);
+    if (countBy) {
+      countBy.forEach(dimension => addDomain(source.id, `field:${source.dataSourceId}:${dimension.id}`,
+        dimension.enumId, dimension.options, dimension.name));
+      return;
+    }
     const dataSource = config.dataSources.find((entry) => entry.id === source.dataSourceId);
     const field = dataSource?.fields.find((entry) => entry.id === source.fieldId);
     if (!field || (field.dataType !== 'enum' && !(field.dataType === 'collection' && field.collectionItemType === 'enum'))) return;
@@ -6664,7 +6670,7 @@ function DataSourceHeader({
           (relation) => relation.sourceDataSourceId === moveSource.id || relation.targetDataSourceId === moveSource.id
         );
         const primaryKeyIsLocked = moveSource.primaryKeyFieldId === moveField.id && sourceHasRelations;
-        const separatedWeights = separatedTransferWeightCount(config, moveSource.id, moveField.id);
+        const separated = separatedTransferFields(config, moveSource.id, moveField.id);
         const targets = config.dataSources.filter(
           (entry) => canMoveTableField(config, moveSource.id, moveField.id, entry.id)
         );
@@ -6692,11 +6698,11 @@ function DataSourceHeader({
                     onClick={() => moveFieldToTable(moveSource.id, moveField.id, target.id)}
                   ><Table2 size={12} aria-hidden="true" /><span>{target.name || 'Untitled table'}</span><small>{target.fields.length} {target.fields.length === 1 ? 'field' : 'fields'}</small></button>)}</div>
                 : <span className="data-source-field-move-empty">No other table has the same spatial unit.</span>}
-            <small className="data-source-field-move-note">{separatedWeights
-              ? `Choose a new same-table weight for ${separatedWeights === 1 ? 'one source transfer' : `${separatedWeights} source transfers`} after this move.`
-              : citedCount
+            {separated.weights > 0 && <small className="data-source-field-move-note">Choose a new same-table weight for {separated.weights === 1 ? 'one source transfer' : `${separated.weights} source transfers`} after this move.</small>}
+            {separated.countBy > 0 && <small className="data-source-field-move-note">This move removes grouping fields from {separated.countBy === 1 ? 'one Count By transfer' : `${separated.countBy} Count By transfers`}.</small>}
+            {!separated.weights && !separated.countBy && <small className="data-source-field-move-note">{citedCount
               ? `${citedCount} KPI source ${citedCount === 1 ? 'reference' : 'references'} will follow this field. LaTeX and formulas stay unchanged.`
-              : 'The field will be appended to the selected table.'}</small>
+              : 'The field will be appended to the selected table.'}</small>}
           </div>,
           document.body
         );
@@ -6793,7 +6799,7 @@ function KpiSourceGroupedSummary({
                 <span className="source-summary-group" key={dataSource.id}>
                   <span className="source-summary-heading"><Table2 size={12} aria-hidden="true" /><span>{dataSource.name}{isScenarioTable(config, dataSource) ? <> <span className="source-summary-dimension-badge">scenario</span></> : null}{sourceSpatialLabel(config, dataSource).trim() ? <> <span className="source-summary-dimension-badge">by {sourceSpatialLabel(config, dataSource).trim()}</span></> : null}</span><TableAvailabilityFlag table={dataSource} compact /></span>
                   <span className="source-summary-items">{items.map(({ source, field }) => {
-                    const dimensionLabel = fieldGroupDimensionLabel(dataSource.fieldGroups.find((group) => group.fieldIds.includes(field.id)));
+                    const dimensionLabel = sourceItemDimensions(config, source).map(dimension => dimension.name).join(', ');
                     const target = source.transfer && !sourceTransferIssue(config, source) ? source.transfer.targetNetwork : undefined;
                     return <span key={source.id} data-kpi-source-id={source.id} title={sourceItemTooltip(config, source)}
                       className={`${sourceSummaryItemClassName(source.id)} is-data-field flag-tone-${fieldFlagTone(field)}${target ? ' has-transfer' : ''}`}
@@ -6801,6 +6807,7 @@ function KpiSourceGroupedSummary({
                       <span className="source-summary-field-line">
                         <span className="source-summary-field-name">{field.name}</span>
                         {source.isTransferWeight ? <span className="source-summary-dimension-badge">Weight</span> : null}
+                        {source.isCountByField ? <span className="source-summary-dimension-badge">Count by</span> : null}
                         <SourceStatusBadge status={fieldStatus(field)} compact /><FieldFlags field={field} compact />
                         {source.scenarioSlot !== undefined ? <span className="source-summary-dimension-badge">{kpi.scenarioNames[source.scenarioSlot]}</span> : null}
                         {dimensionLabel ? <span className="source-summary-dimension-badge">by {dimensionLabel}</span> : null}
@@ -7382,6 +7389,7 @@ function KpiSourceEditor({
       .find((field) => field.id === item.fieldId) : undefined;
     const fieldDomain = sourceItemFieldDomain(config, item);
     const dimensions = sourceItemDimensions(config, item);
+    const isCountBy = item.type === 'dataField' && item.transfer?.operator === 'P2L_COUNTBY' && !sourceTransferIssue(config, item);
     return (
     <div
       className={`selected-source-row ${groupedNotation ? 'is-scenario-pair' : ''} ${item.type === 'custom' ? 'is-custom' : ''} ${selectedField ? `flag-tone-${fieldFlagTone(selectedField)}` : ''} ${item.type === 'lookup' ? 'is-lookup' : ''} ${variants.some((variant) => variant.id === transientHighlightedSourceId) ? 'is-kpi-source-highlighted' : ''}`}
@@ -7410,7 +7418,7 @@ function KpiSourceEditor({
               const globalDomain = linkedDomainDefinition(config, dimension.enumId);
               return <div className={`selected-source-dimension ${globalDomain ? 'is-global' : 'is-custom'}`} key={dimension.id}>
                 <span>
-                  <b>by {dimension.name || 'Untitled dimension'}</b>
+                  <b>{isCountBy ? 'Count by' : 'by'} {dimension.name || 'Untitled dimension'}</b>
                   <small>{globalDomain ? `Domain ${globalDomain.name || 'Untitled domain'} · ` : ''}{dimensionOptionsLabel(dimension)}</small>
                 </span>
                 {globalDomain ? <ViewDomainButton domainId={globalDomain.id} domainName={globalDomain.name} onView={viewSourceDimensionDomain} /> : null}
@@ -7595,10 +7603,12 @@ function KpiSourceEditor({
                   <section className="selected-source-group" key={dataSource.id}>
                     <div className="selected-source-group-heading"><Table2 size={13} aria-hidden="true" /><GroupedDataSourceDisplay config={config} source={dataSource} /></div>
                     {items.map(({ source, field }) => {
-                      const dimensionLabel = fieldGroupDimensionLabel(dataSource.fieldGroups.find((group) => group.fieldIds.includes(field.id)));
-                      if (source.isTransferWeight) return <button key={source.id} type="button" className="transfer-weight-row"
-                        title="View weight field" onClick={() => editSelectedSource(source)}>
-                        <span>{dimensionedSourceLabel(field.name, dimensionLabel)}</span><span className="source-summary-dimension-badge">Weight</span><Eye size={12} />
+                      const dimensionLabel = sourceItemDimensions(config, source).map(dimension => dimension.name).join(', ');
+                      if (source.isTransferWeight || source.isCountByField) return <button key={source.id} type="button" className="transfer-weight-row"
+                        title="View table field" onClick={() => editSelectedSource(source)}>
+                        <span>{dimensionedSourceLabel(field.name, dimensionLabel)}</span>
+                        {source.isTransferWeight && <span className="source-summary-dimension-badge">Weight</span>}
+                        {source.isCountByField && <span className="source-summary-dimension-badge">Count by</span>}<Eye size={12} />
                       </button>;
                       return renderSelectedSourceRow(source, dimensionedSourceLabel(field.name, dimensionLabel));
                     })}
@@ -8132,7 +8142,12 @@ function FormulaExpressionEditor({ config, kpi, item, priorItems, onChange, righ
     requestAnimationFrame(() => { target?.focus(); target?.setSelectionRange(start + latex.length, start + latex.length); });
   };
   const sourceFieldShortcuts = kpi.sources.filter((source) => source.type !== 'lookup' && source.type !== 'variable')
-    .flatMap(source => citationFormulaOptions(config, source).map(option => ({ source, ...option })));
+    .flatMap(source => {
+      const countBy = countByFormulaNotation(config, source);
+      const choices = citationFormulaOptions(config, source).map(option => ({ source, ...option, isCount: !!countBy, indexed: false }));
+      if (countBy && countBy.latex !== source.latex.trim()) choices.push({ source, latex: countBy.latex, isCount: true, indexed: true });
+      return choices;
+    });
   const lookupShortcuts = kpi.sources.filter((source) => source.type === 'lookup');
   const variableShortcuts = kpi.sources.filter((source) => source.type === 'variable');
   const scenarioShortcuts = useMemo(() => kpi.scenarioType === 'Inter-Scenario'
@@ -8146,15 +8161,17 @@ function FormulaExpressionEditor({ config, kpi, item, priorItems, onChange, righ
   const fieldDomains = useMemo(() => formulaFieldDomains(config, kpi), [config, kpi]);
   const dimensionShortcuts = useMemo(() => {
     const shortcuts = new Map<string, { latex: string; label: string; kind: 'Dimension' | 'Option' | 'Set' }>();
+    const groupingNames = new Set(fieldDomains.flatMap(domain => domain.groupingFields ?? []));
     formulaDimensions(config, kpi).forEach((dimension) => {
-        const dimensionLatex = latexIdentifier(dimension.name);
+        const notation = groupingNames.has(dimension.name) ? countByLabelLatex : latexIdentifier;
+        const dimensionLatex = notation(dimension.name);
         if (!dimensionLatex) return;
         shortcuts.set(`dimension:${dimensionLatex}`, {
           latex: dimensionLatex,
           label: `Dimension: ${dimension.name}`,
           kind: 'Dimension'
         });
-        const optionLatex = dimension.options.map((option) => ({ option, latex: latexIdentifier(option) })).filter((option) => option.latex);
+        const optionLatex = dimension.options.map((option) => ({ option, latex: notation(option) })).filter((option) => option.latex);
         optionLatex.forEach(({ option, latex }) => shortcuts.set(`option:${dimensionLatex}:${latex}`, {
           latex,
           label: `${dimension.name} option: ${option}`,
@@ -8170,6 +8187,14 @@ function FormulaExpressionEditor({ config, kpi, item, priorItems, onChange, righ
         }
     });
     fieldDomains.forEach((domain) => {
+      // Grouping fields already contribute their dimension, options and membership set.
+      if (domain.groupingFields?.length) {
+        if (domain.enumId && !domain.groupingFields.includes(domain.name)) {
+          const latex = countByLabelLatex(domain.name);
+          shortcuts.set(`domain:${domain.key}`, { latex, label: `Domain: ${domain.name}`, kind: 'Dimension' });
+        }
+        return;
+      }
       domain.options
         .map((option) => ({ option, latex: latexIdentifier(option) }))
         .filter((option) => option.latex)
@@ -8179,7 +8204,7 @@ function FormulaExpressionEditor({ config, kpi, item, priorItems, onChange, righ
           kind: 'Option'
         }));
     });
-    return [...shortcuts.values()];
+    return [...shortcuts.entries()].map(([key, shortcut]) => ({ ...shortcut, key }));
   }, [fieldDomains, config, kpi]);
   // The closed palette is a clipped, single-line strip. Mount only enough
   // shortcuts to fill it; More still mounts every option in its original order.
@@ -8307,11 +8332,11 @@ function FormulaExpressionEditor({ config, kpi, item, priorItems, onChange, righ
           {visibleSources.length ? <section className="formula-shortcut-group">
             <span className="formula-shortcut-group-label">Source fields</span>
             <div className="formula-shortcut-group-options">
-              {visibleSources.map(({ source, latex, role, network }) => {
-                const isCollection = source.type === 'dataField' && config.dataSources.find((dataSource) => dataSource.id === source.dataSourceId)?.fields.find((field) => field.id === source.fieldId)?.dataType === 'collection';
+              {visibleSources.map(({ source, latex, role, network, isCount, indexed }) => {
+                const isCollection = !isCount && source.type === 'dataField' && config.dataSources.find((dataSource) => dataSource.id === source.dataSourceId)?.fields.find((field) => field.id === source.fieldId)?.dataType === 'collection';
                 const label = sourceItemLabel(config, source);
-                return <button className={isCollection ? 'formula-collection-insert' : 'formula-source-insert'} type="button" disabled={!latex.trim()} title={role ? `${role} · ${network} Link · ${label}` : label} key={`${source.id}:${role ?? ''}`} onClick={() => insertLatex(latex)}>
-                {network ? <span className="formula-shortcut-kind">{network} Link</span> : null}
+                return <button className={isCollection ? 'formula-collection-insert' : 'formula-source-insert'} type="button" disabled={!latex.trim()} title={indexed ? `Count by grouping fields · ${label}` : role ? `${role} · ${network} Link · ${label}` : label} key={`${source.id}:${role ?? ''}:${indexed}`} onClick={() => insertLatex(latex)}>
+                {indexed ? <span className="formula-shortcut-kind">Count by</span> : network ? <span className="formula-shortcut-kind">{network} Link</span> : null}
                 {latex.trim() ? <InlineMath math={latex} errorColor="#b42318" /> : label}
               </button>;
               })}
@@ -8328,7 +8353,7 @@ function FormulaExpressionEditor({ config, kpi, item, priorItems, onChange, righ
           {visibleDimensions.length ? <section className="formula-shortcut-group">
             <span className="formula-shortcut-group-label">{fieldDomains.some((domain) => domain.options.some((option) => latexIdentifier(option))) ? 'Dimensions & domain options' : 'Dimensions'}</span>
             <div className="formula-shortcut-group-options">
-              {visibleDimensions.map((shortcut) => <button className="formula-dimension-insert" type="button" title={shortcut.label} key={`${shortcut.kind}:${shortcut.latex}`} onClick={() => insertLatex(shortcut.latex)}>
+              {visibleDimensions.map((shortcut) => <button className="formula-dimension-insert" type="button" title={shortcut.label} key={shortcut.key} onClick={() => insertLatex(shortcut.latex)}>
                 <span className="formula-shortcut-kind">{shortcut.kind}</span>
                 <InlineMath math={shortcut.latex} errorColor="#b42318" />
               </button>)}
@@ -8385,6 +8410,7 @@ type FormulaSemanticToken = {
   sourceIds?: string[];
   matchLatex?: string;
   indexedScaleBases?: string[];
+  countByPattern?: string;
   requiresFollowingParenthesis?: boolean;
   kind: 'source' | 'collection' | 'lookup' | 'variable' | 'result' | 'dimension' | 'scale' | 'scale-other' | 'logic' | 'scenario';
   prominent?: boolean;
@@ -8402,6 +8428,7 @@ const formulaHtmlCache = new Map<string, string>();
 const formulaTokenValidityCache = new Map<string, boolean>();
 const formulaTokenMatchCache = new Map<string, Map<string, boolean>>();
 const indexedSourcePartsCache = new Map<string, string[]>();
+const countByPatternCache = new Map<string, RegExp>();
 const formulaCacheLimit = 500;
 
 const formulaTokenTarget = (token: FormulaSemanticToken, parentTarget?: FormulaSemanticTarget) =>
@@ -8558,7 +8585,20 @@ const findIndexedSourceToken = (formula: string, token: FormulaSemanticToken, st
 const findFormulaToken = (formula: string, token: FormulaSemanticToken, startIndex: number): FormulaTokenMatch | undefined => {
   const matchLatex = token.matchLatex ?? token.latex;
   const qualifiedPrefix = qualifiedFormulaTokenPrefix(token);
-  const indexedMatch = findIndexedSourceToken(formula, token, startIndex);
+  let indexedMatch = findIndexedSourceToken(formula, token, startIndex);
+  if (token.countByPattern) {
+    const pattern = countByPatternCache.get(token.countByPattern)
+      ?? cacheFormulaResult(countByPatternCache, token.countByPattern, new RegExp(token.countByPattern, 'g'));
+    pattern.lastIndex = startIndex;
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(formula))) {
+      if (!hasFormulaTokenBoundaries(formula, match[0], match.index)) continue;
+      if (!indexedMatch || match.index < indexedMatch.index || (match.index === indexedMatch.index && match[0].length > indexedMatch.latex.length)) {
+        indexedMatch = { index: match.index, latex: match[0] };
+      }
+      break;
+    }
+  }
   let index = startIndex;
   while (index < formula.length) {
     const exactIndex = formula.indexOf(matchLatex, index);
@@ -8598,6 +8638,7 @@ const formulaContainsToken = (formula: string, token: FormulaSemanticToken) => {
     token.kind,
     token.matchLatex ?? token.latex,
     token.indexedScaleBases,
+    token.countByPattern,
     Boolean(token.requiresFollowingParenthesis)
   ]);
   const cached = matchesByToken.get(tokenKey);
@@ -8612,15 +8653,17 @@ const sourceFormulaToken = (config: KpiPoolConfig, source: KpiSourceItem): Formu
   const fieldType = source.type === 'dataField'
     ? config.dataSources.find((dataSource) => dataSource.id === source.dataSourceId)?.fields.find((field) => field.id === source.fieldId)?.dataType
     : undefined;
+  const countBy = countByFormulaNotation(config, source);
   return {
     latex: source.latex,
+    countByPattern: countBy?.pattern,
     indexedScaleBases: source.type === 'dataField' ? spatialScaleDefinitionKeys.flatMap((scale) => {
       const latex = config.spatialScaleDefinitions[scale].latex;
       return [latex, ...(!latex.includes('\\') && !/[{}]/.test(latex) ? [`\\mathrm{${latex}}`, `\\text{${latex}}`] : [])];
     }) : undefined,
     matchLatex: lookupOpenParenthesis > 0 ? source.latex.slice(0, lookupOpenParenthesis).trimEnd() : undefined,
     requiresFollowingParenthesis: lookupOpenParenthesis > 0,
-    kind: source.type === 'variable' ? 'variable' : source.type === 'lookup' ? 'lookup' : fieldType === 'collection' ? 'collection' : 'source',
+    kind: source.type === 'variable' ? 'variable' : source.type === 'lookup' ? 'lookup' : !countBy && fieldType === 'collection' ? 'collection' : 'source',
     label: `Source: ${sourceItemTooltip(config, source)}`,
     target: { kind: 'source', sourceId: source.id }
   };
@@ -8633,7 +8676,7 @@ const sourceFormulaTokens = (config: KpiPoolConfig, source: KpiSourceItem): Form
 };
 
 const unusedKpiSourceIds = (config: KpiPoolConfig, kpi: KpiMetric): Set<string> => {
-  const weights = transferWeightFields(kpi);
+  const transferFields = transferFieldDependencies(kpi);
   const transferSources = new Set<string>();
   const resultTransfers = [kpi.displayTransfer, ...Object.values(kpi.spatialScales).map(scale => scale.areaTransfer)];
   for (const transfer of resultTransfers) {
@@ -8648,7 +8691,7 @@ const unusedKpiSourceIds = (config: KpiPoolConfig, kpi: KpiMetric): Set<string> 
   ].filter((formula) => formula.trim());
   return new Set(kpi.sources.filter((source) => {
     if (transferSources.has(source.id)) return false;
-    if (source.type === 'dataField' && weights.some((weight) => weight.dataSourceId === source.dataSourceId && weight.fieldId === source.fieldId)) return false;
+    if (source.type === 'dataField' && transferFields.some(field => field.dataSourceId === source.dataSourceId && field.fieldId === source.fieldId)) return false;
     return !sourceFormulaTokens(config, source).some(token => token.latex.trim() && formulas.some(formula => formulaContainsToken(formula, token)));
   }).map((source) => source.id));
 };
@@ -8691,6 +8734,12 @@ const decorateFormulaTokens = (formula: string, tokens: FormulaSemanticToken[]):
   const tokensByLatex = new Map<string, FormulaSemanticToken>();
   tokens.filter((token) => tokenMatchLatex(token).trim()).forEach((token) => {
     const key = tokenMatchLatex(token);
+    const previous = tokensByLatex.get(key);
+    if (token.kind === 'dimension' && token.sourceIds && previous?.kind === 'dimension' && previous.sourceIds) {
+      tokensByLatex.set(key, { ...previous, sourceIds: [...new Set([...previous.sourceIds, ...token.sourceIds])],
+        label: previous.label === token.label ? previous.label : previous.label + '\n' + token.label });
+      return;
+    }
     // Generic unit/scale decoration must not erase a domain's source link.
     if (token.kind === 'scale' && tokensByLatex.get(key)?.target) return;
     tokensByLatex.set(key, token);
@@ -8946,9 +8995,11 @@ function InteractiveFormulaPreview({
   const fieldDomainTokens = useMemo(() => formulaFieldDomains(config, kpi).flatMap((domain): FormulaSemanticToken[] =>
     [
       ...(domain.enumId ? [{ value: domain.name, label: `Domain: ${domain.name}` }] : []),
+      ...(domain.groupingFields ?? []).filter(name => !domain.enumId || name !== domain.name)
+        .map(name => ({ value: name, label: `Count by ${name}` })),
       ...domain.options.map((option) => ({ value: option, label: `${domain.name} option: ${option}` }))
     ].flatMap(({ value, label }) => {
-      const variants = [...new Set([latexIdentifier(value), value.trim()])].filter(Boolean);
+      const variants = [...new Set([latexIdentifier(value), value.trim(), ...(domain.groupingFields?.length ? [countByLabelLatex(value)] : [])])].filter(Boolean);
       return variants.map((latex) => ({
         latex,
         kind: 'dimension' as const,
@@ -8966,7 +9017,7 @@ function InteractiveFormulaPreview({
       const referencedKpi = config.kpis.find((entry) => entry.id === source.kpiId);
       return [source.kpiId, referencedKpi?.name ?? 'Missing KPI', referencedKpi?.dimensions ?? []];
     }));
-  const sourceTokens = useMemo(() => kpi.sources.flatMap((source) => sourceFormulaTokens(config, source)), [config.dataSources, config.lookups, config.variables, config.spatialScaleDefinitions, kpi.sources, referencedKpiNames]);
+  const sourceTokens = useMemo(() => kpi.sources.flatMap((source) => sourceFormulaTokens(config, source)), [config.dataSources, config.valueEnums, config.lookups, config.variables, config.spatialScaleDefinitions, kpi.sources, referencedKpiNames]);
   const itemCatalog = formulaItemCatalog(kpi);
   const regularFormulaItems = itemCatalog.items;
   const finalFormulaItem = itemCatalog.finalItem;

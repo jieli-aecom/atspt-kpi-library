@@ -25,14 +25,23 @@ export const canMoveTableField = (
     !(source.primaryKeyFieldId === field.id && sourceHasRelations));
 };
 
-/** A source-transfer weight must stay in the value's table. */
-export function separatedTransferWeightCount(config: KpiPoolConfig, tableId: string, fieldId: string): number {
-  return config.kpis.reduce((count, kpi) => count + kpi.sources.filter((source) => {
-    if (source.type !== 'dataField' || source.dataSourceId !== tableId) return false;
-    const weight = source.transfer?.weight;
-    return weight?.type === 'dataField' && weight.dataSourceId === tableId && weight.fieldId !== source.fieldId &&
-      (weight.fieldId === fieldId || source.fieldId === fieldId);
-  }).length, 0);
+/** A grouping field moves with the cited field only when both refer to the field being moved. */
+const staysWithCitation = (groupFieldId: string, citationFieldId: string, movedFieldId: string) =>
+  (groupFieldId === movedFieldId) === (citationFieldId === movedFieldId);
+
+export function separatedTransferFields(config: KpiPoolConfig, tableId: string, fieldId: string) {
+  let weights = 0;
+  let countBy = 0;
+  for (const kpi of config.kpis) {
+    for (const source of kpi.sources) {
+      if (source.type !== 'dataField' || source.dataSourceId !== tableId) continue;
+      const transfer = source.transfer;
+      const weight = transfer?.weight;
+      if (weight?.type === 'dataField' && weight.dataSourceId === tableId && !staysWithCitation(weight.fieldId, source.fieldId, fieldId)) weights++;
+      if (transfer?.operator === 'P2L_COUNTBY' && transfer.groupByFieldIds?.some(id => !staysWithCitation(id, source.fieldId, fieldId))) countBy++;
+    }
+  }
+  return { weights, countBy };
 }
 
 /** Move a field and follow its references, preserving expressions and operator choices. */
@@ -89,6 +98,10 @@ export const moveTableField = (
     if (item.type !== 'dataField') return item;
     const next = isMoved(item) ? { ...item, dataSourceId: target.id } : item;
     const transfer = item.transfer;
+    if (transfer?.operator === 'P2L_COUNTBY' && transfer.groupByFieldIds && item.dataSourceId === source.id) {
+      const retained = transfer.groupByFieldIds.filter(id => staysWithCitation(id, item.fieldId, field.id));
+      if (retained.length !== transfer.groupByFieldIds.length) return { ...next, transfer: { ...transfer, groupByFieldIds: retained } };
+    }
     const weight = transfer?.weight;
     if (!transfer || weight?.type !== 'dataField') return next;
     const nextWeight = isMoved(weight) ? { ...weight, dataSourceId: target.id } : weight;

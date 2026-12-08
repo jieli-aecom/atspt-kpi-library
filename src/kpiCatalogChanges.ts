@@ -1,5 +1,5 @@
 import { sameStructuredValue } from './kpiEquality.js';
-import { transferWeightFields } from './kpiSourceDependencies.js';
+import { transferFieldDependencies } from './kpiSourceDependencies.js';
 import type { KpiPoolConfig } from './types.js';
 
 type KpiCatalogChangeSummary = {
@@ -37,7 +37,7 @@ const summarizeKpiCatalogChanges = (previous: KpiPoolConfig, next: KpiPoolConfig
         previousKpi.description.overview !== nextKpi.description.overview ||
         // Source edits can change readiness badges through prerequisite chains.
         !sameStructuredValue(previousKpi.sources, nextKpi.sources) ||
-        !sameStructuredValue(transferWeightFields(previousKpi), transferWeightFields(nextKpi)) ||
+        !sameStructuredValue(transferFieldDependencies(previousKpi), transferFieldDependencies(nextKpi)) ||
         !sameStructuredValue(previousKpi.dimensions, nextKpi.dimensions)
       ) changedKpiIds.add(nextKpi.id);
     }

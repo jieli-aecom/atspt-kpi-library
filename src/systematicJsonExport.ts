@@ -7,6 +7,7 @@ import {
 import { effectiveKpiSources } from './kpiSourceDependencies.js';
 import { areaTransferCall, displayTransferCall, sourceTransferCall, supportsAreaTransfer, transferGroups, transferOperators } from './linkTransfers.js';
 import { sourceTransferSymbols } from './sourceTransferSymbols.js';
+import { countByResultDimensions } from './countByFormula.js';
 
 const unique = (values: string[]) => [...new Set(values)];
 
@@ -56,7 +57,8 @@ export const buildSystematicJsonExport = (config: KpiPoolConfig, kpis: readonly 
         return {
           ...source,
           ...(source.transfer ? { transfer: {
-            ...source.transfer, call: sourceTransferCall(config, source), symbols: sourceTransferSymbols(config, source)
+            ...source.transfer, call: sourceTransferCall(config, source), symbols: sourceTransferSymbols(config, source),
+            ...(source.transfer.operator === 'P2L_COUNTBY' ? { resultDimensions: countByResultDimensions(config, source) } : {})
           } } : {}),
           ...(group ? { dataSourceGroupId: group.id, dataSourceGroupName: group.name } : {})
         };

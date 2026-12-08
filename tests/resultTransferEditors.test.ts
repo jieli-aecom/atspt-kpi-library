@@ -6,16 +6,17 @@ import React from 'react';
 import ts from 'typescript';
 import { createBlankConfig, createBlankKpi } from '../src/configSchema.ts';
 import * as transfers from '../src/linkTransfers.ts';
-import { linkNetworks, type AreaTransfer, type ResultLinkTransfer } from '../src/types.ts';
+import { linkNetworks, type AreaTransfer, type KpiDataFieldSource, type ResultLinkTransfer } from '../src/types.ts';
 
 // Exercise the editor callbacks before mounting the browser-specific popover and search controls.
 const source = readFileSync(new URL('../src/LinkTransferEditors.tsx', import.meta.url), 'utf8');
 const components = source.slice(source.indexOf('type WeightOption')).replace(/^export function /gm, 'function ');
-const compiled = ts.transpileModule(components + '\n({AreaTransferEditor, DisplayTransferEditor});', {
+const compiled = ts.transpileModule(components + '\n({AreaTransferEditor, DisplayTransferEditor, SourceTransferEditor});', {
   compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React }
 }).outputText;
 const editors = runInNewContext(compiled, {
-  ...transfers, React, linkNetworks, ArrowRight: 'svg', TransferOperatorPicker: 'operator-picker', TransferInputPicker: 'input-picker'
+  ...transfers, React, linkNetworks, ArrowRight: 'svg', TransferOperatorPicker: 'operator-picker', TransferInputPicker: 'input-picker',
+  useState: () => [true, () => {}], useId: () => 'panel', ChevronDown: 'svg', X: 'svg'
 });
 
 function elements(tree: any, result: any[] = []) {
@@ -111,4 +112,45 @@ test('native OSM has no display transfer and still supports area transfers', () 
   render(true).operator.props.onChange(transfers.transferOperators.find(op => op.id === 'L2A_AVG'));
   assert.equal(kpi.spatialScales.taz.areaTransfer?.operator, 'L2A_AVG');
   assert.equal(kpi.displayTransfer, undefined);
+});
+
+test('Count By toggles eligible fields in selection order and clears grouping when switching operators', () => {
+  const { config } = fixture();
+  const point = config.dataSources[0];
+  point.spatialUnit = 'Point';
+  delete point.linkNetwork;
+  const value = point.fields[0];
+  point.fields.push(
+    { ...value, id: 'severity', name: 'Severity', dataType: 'enum' },
+    { ...value, id: 'modes', name: 'Modes', dataType: 'collection', collectionItemType: 'enum' }
+  );
+  config.dataSources[1].fields.push({ ...value, id: 'remote', dataType: 'enum' });
+  const citation: KpiDataFieldSource = {
+    type: 'dataField', id: 'counts', dataSourceId: point.id, fieldId: value.id, latex: 'n',
+    transfer: { operator: 'P2L_COUNTBY', targetNetwork: 'OSM' }
+  };
+  const render = () => {
+    const nodes = elements(editors.SourceTransferEditor({ config, source: citation, onChange: (transfer: KpiDataFieldSource['transfer']) => { citation.transfer = transfer; } }));
+    const group = nodes.find(node => node.type.name === 'CountByFields');
+    const controls = nodes.find(node => !!node.props.weightOptions);
+    const inputs = elements(controls.type(controls.props));
+    return { picker: group && group.type(group.props).props, operator: inputs.find(node => node.type === 'operator-picker') };
+  };
+  const options = render().picker.options;
+  assert.deepEqual(Array.from(options, (option: { id: string }) => option.id), ['severity', 'modes']);
+  render().picker.onPick(options[1]);
+  render().picker.onPick(options[0]);
+  assert.deepEqual(Array.from(citation.transfer!.groupByFieldIds!), ['modes', 'severity']);
+  assert.equal(render().picker.selectionLabel, 'Modes, Severity');
+  render().picker.onPick(options[1]);
+  assert.equal(render().picker.selectionLabel, 'Severity');
+  const select = (id: string) => render().operator.props.onChange(transfers.transferOperators.find(operator => operator.id === id));
+  select('P2L_COUNTBY');
+  assert.equal(render().picker.selectionLabel, 'Severity');
+  select('P2L_COUNT');
+  assert.equal(render().picker, undefined);
+  assert.equal(citation.transfer!.groupByFieldIds, undefined);
+  select('P2L_COUNTBY');
+  assert.equal(render().picker.selectedKeys.size, 0);
+  assert.equal(citation.transfer!.weight, undefined);
 });

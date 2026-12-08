@@ -4,7 +4,7 @@ import { createBlankConfig, createBlankKpi, prepareForExport, repairConfig } fro
 import { applyConfigDeletions, mergeConcurrentConfig } from '../src/configMerge.ts';
 import { linkConfigurationIssue } from '../src/linkConfigurationIssue.ts';
 import {
-  areaTransferCall, areaTransferIssue, createTransferCall, displayTransferCall, displayTransferIssue, reconcileLinkTransfers,
+  areaTransferCall, areaTransferIssue, countByDomainFields, createTransferCall, displayTransferCall, displayTransferIssue, reconcileLinkTransfers,
   defaultTransferInputLatex, resolveTransferInput, resultTransferNetwork, sourceSpatialLabel, sourceTransferCall, sourceTransferIssue,
   supportsAreaTransfer, transferInputOptions, transferOperators, withBasicLinkNetwork, mapTransferExpressions
 } from '../src/linkTransfers.ts';
@@ -35,15 +35,16 @@ const fixture = () => {
   return { config, kpi, value };
 };
 
-test('the catalog includes the 28 deck endpoints and point-to-link count with ordered arguments', () => {
+test('the catalog includes the 28 deck endpoints and the two point-to-link counts with ordered arguments', () => {
   const common = ['SUM', 'AVG', 'MIN', 'MAX', 'CAT', 'SUMW', 'AVGW', 'CATW'];
   for (const group of ['P2L', 'L2L', 'L2A'] as const) {
     const operators = transferOperators.filter(operator => operator.group === group);
-    const expected = group === 'P2L' ? [...common, 'COUNT'] : [...common, 'INVAVG', 'INVAVGW'];
+    const expected = group === 'P2L' ? [...common, 'COUNT', 'COUNTBY'] : [...common, 'INVAVG', 'INVAVGW'];
     assert.deepEqual(operators.map(op => op.id).sort(), expected.map(stat => group + '_' + stat).sort());
     for (const op of operators) {
       assert.equal(op.requiresWeight, op.id.endsWith('W'));
-      assert.deepEqual(op.parameters, [group === 'L2A' ? 'A' : 'T', group === 'P2L' ? 'P' : 'S', 'V', ...(op.requiresWeight ? ['W'] : [])]);
+      const fourth = op.requiresWeight ? ['W'] : op.id === 'P2L_COUNTBY' ? ['G'] : [];
+      assert.deepEqual(op.parameters, [group === 'L2A' ? 'A' : 'T', group === 'P2L' ? 'P' : 'S', 'V', ...fourth]);
     }
   }
 });
@@ -72,6 +73,68 @@ test('link-to-area endpoints bind an area identifier and use the same weight rul
   assert.equal(createTransferCall('L2A_AVGW', 'counties', 'Rhino', value), undefined);
   assert.deepEqual(createTransferCall('L2A_AVGW', 'counties', 'Rhino', value, weight)?.arguments, ['counties', 'Rhino', value, weight]);
   assert.deepEqual(createTransferCall('L2A_MIN', 'counties', 'Rhino', value)?.arguments, ['counties', 'Rhino', value]);
+});
+
+test('Count By binds one or more ordered value-domain fields from the same point table and survives export', () => {
+  const { config, kpi } = fixture();
+  const points = config.dataSources[1];
+  config.valueEnums = [{ id: 'modes', name: 'Travel modes', options: ['Car', 'Bus'] }];
+  points.fields.push(
+    { ...field('mode'), dataType: 'enum', enumId: 'modes', options: ['Car', 'Bus'] },
+    { ...field('causes'), dataType: 'collection', collectionItemType: 'enum', options: ['Traffic', 'Weather'] }
+  );
+  const transfer: LinkTransfer = { operator: 'P2L_COUNTBY', targetNetwork: 'OSM', groupByFieldIds: ['causes', 'mode'] };
+  const src = citation(points, transfer);
+  kpi.sources = [src];
+  kpi.linkNetwork = 'OSM';
+  assert.equal(sourceTransferIssue(config, src), undefined);
+  assert.equal(linkConfigurationIssue(config), undefined);
+  assert.deepEqual(countByDomainFields(points, transfer).map(field => field.name), ['causes', 'mode']);
+  const bound = (fieldId: string) => ({ type: 'dataField' as const, dataSourceId: points.id, fieldId });
+  const expected = { operator: 'P2L_COUNTBY', arguments: ['OSM', points.id, bound('v'), [bound('causes'), bound('mode')]] };
+  assert.deepEqual(sourceTransferCall(config, src), expected);
+  assert.equal(createTransferCall('P2L_COUNTBY', 'OSM', points.id, bound('v')), undefined);
+  assert.equal(createTransferCall('P2L_COUNTBY', 'OSM', points.id, bound('v'), [{ ...bound('mode'), dataSourceId: 'other' }]), undefined);
+  const roundTrip = repairConfig(JSON.parse(JSON.stringify(prepareForExport(config)))).config;
+  const source = roundTrip.kpis[0].sources[0];
+  assert.equal(source.type, 'dataField');
+  assert.deepEqual(source.transfer, transfer);
+  assert.deepEqual(sourceTransferCall(roundTrip, source), expected);
+  const repaired = repairConfig({ ...config, kpis: [{ ...kpi, status: 'invalid' }] }).config.kpis[0].sources[0];
+  assert.equal(repaired.type, 'dataField');
+  assert.deepEqual(repaired.transfer, transfer);
+  transfer.groupByFieldIds = ['mode'];
+  assert.deepEqual(sourceTransferCall(config, src)?.arguments[3], [bound('mode')]);
+});
+
+test('Count By reconciles deleted or retyped grouping fields, removes duplicates and blocks an empty selection', () => {
+  const { config, kpi, value } = fixture();
+  const points = config.dataSources[1];
+  points.fields.push({ ...field('role'), dataType: 'enum', options: ['Driver', 'Rider'] });
+  value.fields.push({ ...field('elsewhere'), dataType: 'enum', options: ['A', 'B'] });
+  const transfer: LinkTransfer = {
+    operator: 'P2L_COUNTBY', targetNetwork: 'TDM', groupByFieldIds: ['missing', 'elsewhere', 'role', 'v', 'role']
+  };
+  const src = citation(points, transfer);
+  kpi.sources = [src];
+  kpi.linkNetwork = 'OSM';
+  assert.match(sourceTransferIssue(config, src)!, /value-domain/);
+  assert.match(linkConfigurationIssue(config)!, /Count By/);
+  assert.equal(sourceTransferCall(config, src), undefined);
+  assert.equal(sourceTransferCall(config, citation(value, transfer)), undefined);
+  const reconciled = reconcileLinkTransfers(config);
+  const kept = reconciled.kpis[0].sources[0] as KpiDataFieldSource;
+  assert.deepEqual(kept.transfer?.groupByFieldIds, ['role']);
+  assert.equal(linkConfigurationIssue(reconciled), undefined);
+  points.fields[2] = { ...points.fields[2], dataType: 'collection', collectionItemType: 'text' };
+  const incomplete = reconcileLinkTransfers(reconciled);
+  const pending = incomplete.kpis[0].sources[0] as KpiDataFieldSource;
+  assert.deepEqual(pending.transfer, { operator: 'P2L_COUNTBY', targetNetwork: 'TDM' });
+  assert.match(linkConfigurationIssue(incomplete)!, /Count By/);
+  assert.equal(sourceTransferCall(incomplete, pending), undefined);
+  transfer.operator = 'P2L_COUNT';
+  const plain = reconcileLinkTransfers(config).kpis[0].sources[0] as KpiDataFieldSource;
+  assert.equal(plain.transfer?.groupByFieldIds, undefined);
 });
 
 test('schema 59 upgrades without changing typed networks, configured OSM transfers, or saved equations', () => {

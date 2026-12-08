@@ -10,8 +10,9 @@ import { reconcileKpiScenarios } from '../src/scenarios.ts';
 import { sourceFilterEntry, sourceTableFilterKey } from '../src/sourceFilters.ts';
 import { sourceStatus } from '../src/sourceStatus.ts';
 import { buildSystematicJsonExport } from '../src/systematicJsonExport.ts';
+import { resolveTransferInput } from '../src/transferInput.ts';
 import { buildTableSchemaJsonExport } from '../src/tableSchemaJsonExport.ts';
-import { moveTableField, separatedTransferWeightCount } from '../src/tableFieldMove.ts';
+import { moveTableField, separatedTransferFields } from '../src/tableFieldMove.ts';
 import type { DataSourceField, KpiDataFieldSource, KpiMetric, KpiPoolConfig, LinkNetwork, TransferWeight } from '../src/types.ts';
 
 const weight = (dataSourceId: string, fieldId: string) => ({ type: 'dataField', dataSourceId, fieldId } as const);
@@ -109,12 +110,12 @@ test('weights shared with explicit sources count once and equation weights add n
 test('moving a weight column respects link networks and same-table source weights', () => {
   const { config } = fixture();
   assert.equal(moveTableField(config, 'observations', 'speed', 'other-model').moved, false);
-  assert.equal(separatedTransferWeightCount(config, 'model', 'travel'), 0);
+  assert.equal(separatedTransferFields(config, 'model', 'travel').weights, 0);
   const movedDisplay = moveTableField(config, 'model', 'travel', 'other-model');
   assert.equal(movedDisplay.moved, true);
   assert.deepEqual(movedDisplay.config.kpis[0].displayTransfer?.weight, weight('other-model', 'travel'));
   for (const id of ['speed', 'count']) {
-    assert.equal(separatedTransferWeightCount(config, 'observations', id), 1);
+    assert.equal(separatedTransferFields(config, 'observations', id).weights, 1);
     const result = moveTableField(config, 'observations', id, 'other-observations');
     assert.equal(result.moved, true);
     const source = result.config.kpis[0].sources[0] as KpiDataFieldSource;
@@ -136,6 +137,45 @@ function cellText(sheet: string, address: string) {
   return [...cell[1].matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g)].map((match) => match[1]).join('')
     .replaceAll('&amp;', '&');
 }
+
+test('Count By tracks its domain fields as sources and exports the ordered grouping and result dimensions', async () => {
+  const { config, kpi, dependent } = fixture();
+  config.valueEnums = [{ id: 'modes', name: 'Travel modes', options: ['Car', 'Bus'] }];
+  config.dataSources.push({
+    id: 'events', name: 'Events', spatialUnit: 'Point', fieldGroups: [], fields: [
+      field('event'), { ...field('mode', 'Partial'), dataType: 'enum', enumId: 'modes' },
+      { ...field('period'), dataType: 'enum', options: ['AM', 'PM'] }
+    ]
+  }, { id: 'other-events', name: 'Other events', spatialUnit: 'Point', fieldGroups: [], fields: [] });
+  const citation: KpiDataFieldSource = { ...weight('events', 'event'), id: 'events-count', latex: 'n',
+    transfer: { targetNetwork: 'OSM', operator: 'P2L_COUNTBY', groupByFieldIds: ['period', 'mode'] } };
+  kpi.sources = [citation, { ...weight('events', 'period'), id: 'explicit-period', latex: 'p' }];
+  delete (kpi as KpiMetric).displayTransfer;
+  const sources = effectiveKpiSources(kpi);
+  assert.deepEqual(sources.map(source => [source.type === 'dataField' && source.fieldId, !!source.isCountByField]),
+    [['event', false], ['period', false], ['mode', true]]);
+  assert.equal(sourceStatus(config, dependent), 'Partial');
+  assert.deepEqual(traceKpiSupport(config, weight('events', 'mode')).map(kpi => kpi.kpiId), [kpi.id, dependent.id]);
+  const [report] = buildSystematicJsonExport(config, [kpi]).KPIs;
+  const [source] = report.Source;
+  assert.equal(source.type, 'dataField');
+  assert.deepEqual(source.transfer?.call?.arguments[3], [weight('events', 'period'), weight('events', 'mode')]);
+  assert.deepEqual(source.transfer?.resultDimensions?.map(dim => [dim.id, dim.options]), [
+    ['period', ['AM', 'PM']], ['mode', ['Car', 'Bus']]
+  ]);
+  assert.deepEqual(resolveTransferInput(config, kpi, 'n_{period, mode}'), {
+    type: 'source', kpiId: kpi.id, sourceId: citation.id, latex: 'n_{period, mode}', variant: 'conflated'
+  });
+  assert.equal(cellText(await conflationSheet(config, ['sourceConflations']), 'A4'),
+    'P2L_COUNTBY(T=OSM, P=Events, V=Events.event, G=[Events.period, Events.mode])');
+
+  assert.deepEqual(separatedTransferFields(config, 'events', 'mode'), { weights: 0, countBy: 1 });
+  const moved = moveTableField(config, 'events', 'mode', 'other-events');
+  const counted = moved.config.kpis[0].sources[0] as KpiDataFieldSource;
+  assert.deepEqual(counted.transfer?.groupByFieldIds, ['period']);
+  const movedValue = moveTableField(config, 'events', 'event', 'other-events');
+  assert.deepEqual((movedValue.config.kpis[0].sources[0] as KpiDataFieldSource).transfer?.groupByFieldIds, []);
+});
 
 test('optional Excel columns export named P2L and L2L arguments for each source citation and scenario', async () => {
   const { config, kpi } = fixture();

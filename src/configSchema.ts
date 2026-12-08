@@ -92,7 +92,9 @@ const areaTransferSchema = operatorSelectionSchema.extend({
   inputLatex: z.string().optional(),
   postExpression: z.string().optional()
 });
-const linkTransferSchema = operatorSelectionSchema.extend({ targetNetwork: z.enum(linkNetworks) });
+const linkTransferSchema = operatorSelectionSchema.extend({
+  targetNetwork: z.enum(linkNetworks), groupByFieldIds: z.array(z.string().min(1)).optional()
+});
 const resultLinkTransferSchema = areaTransferSchema.extend({ targetNetwork: z.enum(linkNetworks) });
 const spatialScaleSchema = z.object({
   applicable: z.boolean(),
@@ -113,7 +115,12 @@ const repairTransferSelection = (raw: Record<string, unknown>): AreaTransfer => 
   };
 };
 const repairLinkTransfer = (raw: unknown): LinkTransfer | undefined => {
-  if (isRecord(raw) && isLinkNetwork(raw.targetNetwork)) return { targetNetwork: raw.targetNetwork, ...repairTransferSelection(raw) };
+  if (!isRecord(raw) || !isLinkNetwork(raw.targetNetwork)) return;
+  return {
+    targetNetwork: raw.targetNetwork, ...repairTransferSelection(raw),
+    ...(raw.operator === 'P2L_COUNTBY' && Array.isArray(raw.groupByFieldIds)
+      ? { groupByFieldIds: raw.groupByFieldIds.filter((id): id is string => typeof id === 'string' && !!id) } : {})
+  };
 };
 const repairAreaTransfer = (raw: Record<string, unknown>): AreaTransfer => {
   const expressions = {

@@ -5,9 +5,10 @@ import { runInNewContext } from 'node:vm';
 import React from 'react';
 import ts from 'typescript';
 import { createBlankConfig, createBlankKpi } from '../src/configSchema.ts';
-import { genericSpatialUnits, spatialScaleDefinitionKeys, spatialScaleKeys } from '../src/types.ts';
+import { genericSpatialUnits, spatialScaleDefinitionKeys, spatialScaleKeys, type KpiMetric, type KpiPoolConfig } from '../src/types.ts';
 import { scenarioFormulaTokens } from '../src/scenarios.ts';
 import { citationFormulaOptions } from '../src/sourceTransferSymbols.ts';
+import { countByFormulaNotation, countByLabelLatex } from '../src/countByFormula.ts';
 
 // Exercise the actual editor's rendered controls and measurement callback without
 // requiring a browser or relying on wall-clock performance assertions.
@@ -32,7 +33,7 @@ const kpi = { ...createBlankKpi(), scenarioType: 'Inter-Scenario' as const, scen
 
 function mount({ expanded = false, focused = false, limit = 8, width = 300, scrollWidth = 900, spatialScale, transferResult, priorItems = [] }: {
   expanded?: boolean; focused?: boolean; limit?: number; width?: number; scrollWidth?: number; spatialScale?: 'region'; transferResult?: string; priorItems?: ReturnType<typeof item>[];
-} = {}) {
+} = {}, selection: { config: KpiPoolConfig; kpi: KpiMetric } = { config, kpi }) {
   const refs: any[] = [];
   const states: any[] = [];
   const effects: Array<() => unknown> = [];
@@ -40,7 +41,7 @@ function mount({ expanded = false, focused = false, limit = 8, width = 300, scro
   let pendingCommit: (() => void) | undefined;
   const render = runInNewContext(compiled, {
     React, testExpanded: expanded, testFocused: focused, testLimit: limit, spatialScaleKeys, spatialScaleDefinitionKeys, genericSpatialUnits,
-    scenarioFormulaTokens, citationFormulaOptions, textInputDebounceMs: 250,
+    scenarioFormulaTokens, citationFormulaOptions, countByFormulaNotation, countByLabelLatex, textInputDebounceMs: 250,
     formulaFieldDomains: () => [{ key: 'mode', name: 'Mode', options: ['Walk', 'Car'] }],
     formulaDimensions: () => [{ name: 'Year', options: ['2026'] }],
     latexIdentifier: (value: string) => value.replace(/\s+/g, ''),
@@ -57,7 +58,7 @@ function mount({ expanded = false, focused = false, limit = 8, width = 300, scro
     window: { addEventListener() {}, removeEventListener() {}, clearTimeout() {}, setTimeout(fn: () => void) { pendingCommit = fn; return 1; } },
     requestAnimationFrame: () => 1
   });
-  const tree = render({ config, kpi, item: item(), priorItems, spatialScale, rightOnly: Boolean(spatialScale), transferResult, onChange: (value: unknown) => commits.push(value) });
+  const tree = render({ ...selection, item: item(), priorItems, spatialScale, rightOnly: Boolean(spatialScale), transferResult, onChange: (value: unknown) => commits.push(value) });
   const elements: any[] = [];
   const visit = (node: any) => {
     if (!node || typeof node !== 'object') return;
@@ -116,6 +117,27 @@ test('scale palettes retain priority shortcuts and include the final result only
   assert.ok(opened.buttons.some((button) => button.props.title === 'Formula result: Earlier'));
   assert.ok(!opened.buttons.some((button) => button.props.title === 'Formula result: Final'));
   assert.equal(opened.buttons.filter((button) => button.props.title === 'Spatial scale: Region').length, 1);
+});
+
+test('the Count By shortcut inserts the link and selected domain fields in selection order', () => {
+  const config = createBlankConfig();
+  const kpi = createBlankKpi();
+  config.dataSources = [{ id: 'events', name: 'Events', spatialUnit: 'Point', fieldGroups: [], fields:
+    ['Severity', 'Mode'].map(name => ({
+      id: name, name, dataType: 'enum', options: ['Unknown'], meaning: '', details: '', preferredLatex: '',
+      valueUnit: '', status: 'Ready', preprocessingNeeded: false
+    }))
+  }];
+  kpi.sources = [{ id: 'event-count', type: 'dataField', dataSourceId: 'events', fieldId: 'Severity', latex: 'N_{Point}',
+    transfer: { operator: 'P2L_COUNTBY', targetNetwork: 'TDM', groupByFieldIds: ['Mode', 'Severity'] } }];
+  const opened = mount({ expanded: true }, { config, kpi });
+  const shortcut = opened.buttons.find(button => button.props.title === 'Count by grouping fields · event-count');
+  assert.ok(shortcut);
+  shortcut.props.onClick();
+  opened.commit();
+  assert.deepEqual(JSON.parse(JSON.stringify(opened.commits)), [{
+    leftExpression: 'y', rightExpression: 'x+1N_{Link, Mode, Severity}', formula: 'y = x+1N_{Link, Mode, Severity}'
+  }]);
 });
 
 test('the follow-on scale equation offers its named transfer and all prior equation outputs', () => {

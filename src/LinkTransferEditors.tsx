@@ -1,9 +1,9 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { ArrowRight, ChevronDown, ChevronRight, Search, X } from 'lucide-react';
+import { ArrowRight, Check, ChevronDown, ChevronRight, Search, X } from 'lucide-react';
 import { FloatingOptionList } from './FloatingOptionList';
 import { TransferOperatorPicker } from './TransferOperatorPicker';
 import { TransferInputPicker } from './TransferInputPicker';
-import { areaTransferIssue, displayTransferIssue, sourceTransferGroup, sourceTransferIssue, supportsAreaTransfer, transferOperators, type TransferGroup } from './linkTransfers';
+import { areaTransferIssue, countByDomainFields, displayTransferIssue, isCountByDomainField, sourceTransferGroup, sourceTransferIssue, supportsAreaTransfer, transferOperators, type TransferGroup } from './linkTransfers';
 import { linkNetworks, type AreaTransfer, type DataSource, type KpiDataFieldSource, type KpiMetric, type KpiPoolConfig, type LinkTransfer, type ResultLinkTransfer, type SpatialScaleKey, type TransferWeight } from './types';
 import './linkTransferEditors.css';
 
@@ -40,12 +40,18 @@ const weightKey = (weight: TransferWeight) => JSON.stringify(weight.type === 'da
   ? [weight.type, weight.dataSourceId, weight.fieldId]
   : [weight.type, weight.leftExpression]);
 
-function WeightPicker({ label, placeholder, options, weight, onPick }: {
+function TransferFieldPicker<T extends { name: string; detail: string }>({
+  label, placeholder, options, keyOf, selectedKeys, selectionLabel, emptyMessage, multiple = false, onPick
+}: {
   label: string;
   placeholder: string;
-  options: WeightOption[];
-  weight?: TransferWeight;
-  onPick: (value: TransferWeight) => void;
+  options: T[];
+  keyOf: (option: T) => string;
+  selectedKeys: ReadonlySet<string>;
+  selectionLabel: string;
+  emptyMessage: string;
+  multiple?: boolean;
+  onPick: (option: T) => void;
 }) {
   const inputId = useId();
   const listId = useId();
@@ -55,8 +61,6 @@ function WeightPicker({ label, placeholder, options, weight, onPick }: {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
-  const selectedKey = weight && weightKey(weight);
-  const selected = options.find((option) => weightKey(option.weight) === selectedKey);
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const matches = open ? options.filter((option) => {
     const searchable = `${option.name} ${option.detail}`.toLowerCase();
@@ -64,7 +68,10 @@ function WeightPicker({ label, placeholder, options, weight, onPick }: {
   }) : [];
   const active = Math.min(activeIndex, matches.length - 1);
   const showOptions = () => { setQuery(''); setActiveIndex(0); setOpen(true); };
-  const choose = (option: WeightOption) => { onPick(option.weight); setOpen(false); };
+  const choose = (option: T) => {
+    onPick(option);
+    if (!multiple) setOpen(false);
+  };
   useEffect(() => {
     const list = listRef.current;
     const row = list?.children[active] as HTMLElement | undefined;
@@ -73,16 +80,16 @@ function WeightPicker({ label, placeholder, options, weight, onPick }: {
     else if (row.offsetTop + row.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = row.offsetTop + row.offsetHeight - list.clientHeight;
   }, [active, open, query]);
 
-  return <div className="link-transfer-field link-transfer-weight" onBlur={(event) => {
+  return <div className="link-transfer-field link-transfer-field-picker" onBlur={(event) => {
     if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false);
   }}>
-    <label htmlFor={inputId}>{label}</label>
-    <div className="source-table-quick-input" ref={anchorRef} title={selected ? `${selected.name} · ${selected.detail}` : undefined}>
+    <label htmlFor={inputId}>{label}{multiple && selectedKeys.size > 0 && <span className="grouping-field-count" aria-hidden="true"> · {selectedKeys.size}</span>}</label>
+    <div className="source-table-quick-input" ref={anchorRef} title={selectionLabel || undefined}>
       <Search size={12} aria-hidden="true" />
       <input id={inputId} ref={inputRef} role="combobox" autoComplete="off" spellCheck={false} aria-autocomplete="list" aria-expanded={open}
-        aria-required="true" aria-invalid={!selected} aria-controls={open ? listId : undefined}
+        aria-required="true" aria-invalid={selectedKeys.size === 0} aria-controls={open ? listId : undefined}
         aria-activedescendant={open && active >= 0 ? `${listId}-${active}` : undefined} placeholder={placeholder}
-        value={open ? query : selected ? `${selected.name} · ${selected.detail}` : ''}
+        value={open ? query : selectionLabel}
         onFocus={showOptions} onClick={() => { if (!open) showOptions(); }}
         onChange={(event) => { setQuery(event.target.value); setActiveIndex(0); setOpen(true); }}
         onKeyDown={(event) => {
@@ -96,7 +103,7 @@ function WeightPicker({ label, placeholder, options, weight, onPick }: {
             if (matches[active]) choose(matches[active]);
           }
         }} />
-      <button className="link-transfer-weight-toggle" type="button" tabIndex={-1}
+      <button className="link-transfer-field-toggle" type="button" tabIndex={-1}
         aria-label={`Show ${label.toLowerCase()} choices`} aria-haspopup="listbox" aria-expanded={open}
         aria-controls={open ? listId : undefined} onMouseDown={event => event.preventDefault()}
         onClick={() => {
@@ -105,18 +112,47 @@ function WeightPicker({ label, placeholder, options, weight, onPick }: {
           else showOptions();
         }}><ChevronDown size={12} aria-hidden="true" /></button>
     </div>
-    {open && <FloatingOptionList id={listId} role="listbox" aria-label={label} className="source-table-quick-options"
+    {open && <FloatingOptionList id={listId} role="listbox" aria-multiselectable={multiple || undefined} aria-label={label} className="source-table-quick-options"
       anchorRef={anchorRef} listRef={listRef}>
       {matches.map((option, index) => {
-        const key = weightKey(option.weight);
-        return <div key={key} role="option" aria-selected={selectedKey === key} id={`${listId}-${index}`}
+        const key = keyOf(option);
+        const selected = selectedKeys.has(key);
+        return <div key={key} role="option" aria-selected={selected} id={`${listId}-${index}`}
           className={index === active ? 'is-active' : ''} onMouseDown={(event) => event.preventDefault()} onClick={() => choose(option)}>
+          {multiple && <span aria-hidden="true" className={`source-field-quick-check${selected ? ' is-selected' : ''}`}>{selected && <Check size={12} />}</span>}
           <span><strong>{option.name}</strong><small>{option.detail}</small></span>
         </div>;
       })}
-      {!matches.length && <span className="empty-option" role="status">{options.length ? 'No matches.' : 'No weights available.'}</span>}
+      {!matches.length && <span className="empty-option" role="status">{options.length ? 'No matches.' : emptyMessage}</span>}
     </FloatingOptionList>}
   </div>;
+}
+
+function WeightPicker({ label, placeholder, options, weight, onPick }: {
+  label: string; placeholder: string; options: WeightOption[]; weight?: TransferWeight; onPick: (value: TransferWeight) => void;
+}) {
+  const key = weight && weightKey(weight);
+  const selected = options.find(option => weightKey(option.weight) === key);
+  return <TransferFieldPicker label={label} placeholder={placeholder} options={options} keyOf={option => weightKey(option.weight)}
+    selectedKeys={new Set(selected && key ? [key] : [])} selectionLabel={selected ? `${selected.name} · ${selected.detail}` : ''}
+    emptyMessage="No weights available." onPick={option => onPick(option.weight)} />;
+}
+
+function CountByFields({ config, table, transfer, onChange }: {
+  config: KpiPoolConfig; table: DataSource; transfer: LinkTransfer; onChange: TransferChange;
+}) {
+  const options = table.fields.filter(isCountByDomainField).map(field => ({
+    id: field.id, name: field.name || field.id,
+    detail: config.valueEnums.find(domain => domain.id === field.enumId)?.name || 'Custom domain'
+  }));
+  const selected = countByDomainFields(table, transfer);
+  const keys = new Set(selected.map(field => field.id));
+  return <TransferFieldPicker multiple label="Group by" placeholder="Search domain fields…" options={options} keyOf={option => option.id}
+    selectedKeys={keys} selectionLabel={selected.map(field => field.name || field.id).join(', ')}
+    emptyMessage="No domain fields in this point table." onPick={option => {
+      const groupByFieldIds = keys.has(option.id) ? [...keys].filter(id => id !== option.id) : [...keys, option.id];
+      onChange({ ...transfer, groupByFieldIds });
+    }} />;
 }
 
 type OperatorSelection = Pick<LinkTransfer, 'operator' | 'weight'>;
@@ -180,7 +216,10 @@ export function SourceTransferEditor({ config, source, onChange }: {
           </select>
         </label>
         {target && transfer && <OperatorControls group={group} transfer={transfer}
-          onChange={(selection) => onChange({ targetNetwork: target, ...selection })} weightOptions={() => fieldOptions(config, [table])} />}
+          onChange={(selection) => onChange(selection.operator === 'P2L_COUNTBY' && transfer.operator === selection.operator
+            ? transfer : { targetNetwork: target, ...selection })} weightOptions={() => fieldOptions(config, [table])} />}
+        {group === 'P2L' && target && transfer?.operator === 'P2L_COUNTBY' &&
+          <CountByFields config={config} table={table} transfer={transfer} onChange={onChange} />}
       </div>
       {issue && <div className="link-transfer-issue" role="status">{issue}</div>}
     </div>}

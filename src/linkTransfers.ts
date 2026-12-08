@@ -2,10 +2,10 @@ import {
   linkNetworks, spatialScaleKeys, type AreaTransfer, type SpatialScaleKey, type KpiDataFieldSource, type KpiMetric,
   type KpiPoolConfig, type LinkNetwork, type TransferOperatorId, type TransferWeight
 } from './types.js';
-import { citationTransferIssue, fieldExists, operatorById, sourceTransferGroup, type TransferGroup } from './sourceLinkTransfers.js';
+import { citationTransferIssue, countByDomainFields, fieldExists, operatorById, sourceTransferGroup, type TransferGroup } from './sourceLinkTransfers.js';
 import { resolveTransferInput, transferInputIssue, type ResolvedTransferInput } from './transferInput.js';
 export {
-  isLinkNetwork, isTransferOperatorId, sourceSpatialLabel, sourceTransferGroup, sourceTransferIssue, transferGroups, transferOperators,
+  countByDomainFields, isCountByDomainField, isLinkNetwork, isTransferOperatorId, sourceSpatialLabel, sourceTransferGroup, sourceTransferIssue, transferGroups, transferOperators,
   type TransferGroup, type TransferOperator
 } from './sourceLinkTransfers.js';
 export { defaultTransferInputLatex, resolveTransferInput, transferInputOptions, type TransferInputOption } from './transferInput.js';
@@ -102,10 +102,11 @@ export const areaTransferIssue = (config: KpiPoolConfig, kpi: KpiMetric, scale: 
   return transferInputIssue(config, kpi, transfer.inputLatex);
 };
 
-type TransferValue = Extract<TransferWeight, { type: 'dataField' }> | ResolvedTransferInput;
+type FieldArgument = Extract<TransferWeight, { type: 'dataField' }>;
+type TransferValue = FieldArgument | ResolvedTransferInput;
 export type TransferCall = {
   operator: TransferOperatorId;
-  arguments: [targetLayerId: string, sourceLayerId: string, value: TransferValue, weight?: TransferWeight];
+  arguments: [targetLayerId: string, sourceLayerId: string, value: TransferValue, weightOrGroups?: TransferWeight | FieldArgument[]];
 };
 
 /** Bind a catalog endpoint, including L2A endpoints whose target is an area layer. */
@@ -114,14 +115,19 @@ export const createTransferCall = (
   targetLayerId: string,
   sourceLayerId: string,
   value: TransferValue,
-  weight?: TransferWeight
+  weightOrGroups?: TransferWeight | FieldArgument[]
 ): TransferCall | undefined => {
   const operator = operatorById.get(operatorId);
   if (!operator || !targetLayerId.trim() || !sourceLayerId.trim()) return;
   const args: TransferCall['arguments'] = [targetLayerId, sourceLayerId, value];
   if (operator.requiresWeight) {
-    if (!weight) return;
-    args.push(weight);
+    if (!weightOrGroups || Array.isArray(weightOrGroups)) return;
+    args.push(weightOrGroups);
+  } else if (operator.id === 'P2L_COUNTBY') {
+    if (!Array.isArray(weightOrGroups) || !weightOrGroups.length ||
+      weightOrGroups.some(field => field.dataSourceId !== sourceLayerId || !field.fieldId.trim()) ||
+      new Set(weightOrGroups.map(field => field.fieldId)).size !== weightOrGroups.length) return;
+    args.push(weightOrGroups);
   }
   return { operator: operator.id, arguments: args };
 };
@@ -131,9 +137,12 @@ export const sourceTransferCall = (config: KpiPoolConfig, source: KpiDataFieldSo
   if (!source.transfer?.operator || !table || !table.fields.some(field => field.id === source.fieldId) ||
     citationTransferIssue(config, table, source.transfer)) return;
   const sourceLayerId = sourceTransferGroup(config, table) === 'P2L' ? table.id : table.linkNetwork;
+  const fourthArgument = source.transfer.operator === 'P2L_COUNTBY'
+    ? countByDomainFields(table, source.transfer).map((field): FieldArgument => ({ type: 'dataField', dataSourceId: table.id, fieldId: field.id }))
+    : source.transfer.weight;
   if (sourceLayerId) return createTransferCall(source.transfer.operator, source.transfer.targetNetwork, sourceLayerId, {
     type: 'dataField', dataSourceId: table.id, fieldId: source.fieldId
-  }, source.transfer.weight);
+  }, fourthArgument);
 };
 
 export const displayTransferCall = (config: KpiPoolConfig, kpi: KpiMetric): TransferCall | undefined => {
@@ -267,7 +276,16 @@ export const reconcileLinkTransfers = (config: KpiPoolConfig, warnings?: string[
         const { transfer, ...rest } = source;
         return rest;
       }
-      const updated = reconcileTransfer(source.transfer, group, fieldExists(table, source.transfer.weight));
+      let updated = reconcileTransfer(source.transfer, group, fieldExists(table, source.transfer.weight));
+      if (updated.groupByFieldIds !== undefined) {
+        const ids = countByDomainFields(table, updated).map(field => field.id);
+        if (!ids.length) {
+          updated = { ...updated };
+          delete updated.groupByFieldIds;
+        } else if (ids.length !== updated.groupByFieldIds.length) {
+          updated = { ...updated, groupByFieldIds: ids };
+        }
+      }
       return updated === source.transfer ? source : { ...source, transfer: updated };
     });
     return sources.every((source, index) => source === kpi.sources[index]) ? next : { ...next, sources };
