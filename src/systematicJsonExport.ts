@@ -5,16 +5,15 @@ import {
   type KpiPoolConfig
 } from './types';
 import { effectiveKpiSources } from './kpiSourceDependencies.js';
-import { areaTransferCall, basicLinkNetworks, displayTransferCall, sourceTransferCall, supportsAreaTransfer, transferGroups, transferOperators } from './linkTransfers.js';
+import { areaTransferCall, displayTransferCall, sourceTransferCall, supportsAreaTransfer, transferGroups, transferOperators } from './linkTransfers.js';
+import { sourceTransferSymbols } from './sourceTransferSymbols.js';
 
 const unique = (values: string[]) => [...new Set(values)];
 
 function exportBasicLinks(config: KpiPoolConfig, kpi: KpiMetric) {
-  const networks = basicLinkNetworks(kpi);
   return {
-    ...(networks.length === 1 ? { LinkNetwork: networks[0] } : {}),
-    ...(networks.length > 1 ? { LinkNetworks: networks } : {}),
-    ...(kpi.displayTransfer && !networks.includes('OSM') ? {
+    ...(kpi.linkNetwork ? { LinkNetwork: kpi.linkNetwork } : {}),
+    ...(kpi.displayTransfer && kpi.linkNetwork !== 'OSM' ? {
       DisplayTransfer: { ...kpi.displayTransfer, call: displayTransferCall(config, kpi) }
     } : {})
   };
@@ -56,7 +55,9 @@ export const buildSystematicJsonExport = (config: KpiPoolConfig, kpis: readonly 
         const group = dataSourceGroupBySourceId.get(source.dataSourceId);
         return {
           ...source,
-          ...(source.transfer ? { transfer: { ...source.transfer, call: sourceTransferCall(config, source) } } : {}),
+          ...(source.transfer ? { transfer: {
+            ...source.transfer, call: sourceTransferCall(config, source), symbols: sourceTransferSymbols(config, source)
+          } } : {}),
           ...(group ? { dataSourceGroupId: group.id, dataSourceGroupName: group.name } : {})
         };
       }),

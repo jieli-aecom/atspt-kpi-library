@@ -1,5 +1,6 @@
 import type { DataSource, KpiMetric, KpiPoolConfig, KpiSourceItem } from './types.js';
-import { mapEquationWeight } from './linkTransfers.js';
+import { mapTransferExpressions } from './linkTransfers.js';
+import { latexReplacer } from './globalDefinitions.js';
 
 /** Remove only the generated v42/v43 wrapper, preserving the mathematical content. */
 export const stripLegacyScenarioColor = (latex: string): string => {
@@ -29,7 +30,7 @@ export const stripLegacyScenarioColor = (latex: string): string => {
 export const migrateScenarioDecoration = (value: unknown): unknown => {
   if (Array.isArray(value)) return value.map(migrateScenarioDecoration);
   if (!value || typeof value !== 'object') return value;
-  const latexKeys = new Set(['latex', 'scenarioBaseLatex', 'preferredLatex', 'formula', 'leftExpression', 'rightExpression', 'term']);
+  const latexKeys = new Set(['latex', 'scenarioBaseLatex', 'preferredLatex', 'formula', 'leftExpression', 'rightExpression', 'resultLatex', 'postExpression', 'term']);
   return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key,
     typeof entry === 'string' && latexKeys.has(key) ? stripLegacyScenarioColor(entry) : migrateScenarioDecoration(entry)
   ]));
@@ -75,7 +76,10 @@ export const scenarioLatex = (base: string, name: string) => {
 
 /** Accept the full visible expression without appending the same scenario twice. */
 export const scenarioBaseFromLatex = (expression: string, name: string) => {
-  const suffix = scenarioNameLatex(name);
+  return removeScenarioSuffix(expression, scenarioNameLatex(name));
+};
+
+const removeScenarioSuffix = (expression: string, suffix: string) => {
   const start = expression.indexOf('_{');
   if (start < 0) return expression;
   let depth = 1;
@@ -93,6 +97,15 @@ export const scenarioBaseFromLatex = (expression: string, name: string) => {
     return expression;
   }
   return expression;
+};
+
+/** Retrieve the previously generated suffix even when the scenario has just been renamed. */
+const previousScenarioSuffix = (base: string | undefined, decorated: string) => {
+  if (!base) return;
+  let marker = 'ScenarioSuffixMarker';
+  while (base.includes(marker)) marker += 'X';
+  const [start, end] = scenarioLatex(base, marker).split(marker);
+  if (decorated.startsWith(start) && decorated.endsWith(end)) return decorated.slice(start.length, decorated.length - end.length);
 };
 
 export const sourceSelectionKey = (source: KpiSourceItem): string => source.type === 'dataField'
@@ -122,7 +135,12 @@ const completeScenarioPairs = (sources: KpiSourceItem[], names: [string, string]
       while (usedIds.has(id)) id += '-copy';
       usedIds.add(id);
       const base = first.scenarioBaseLatex ?? scenarioBaseFromLatex(first.latex, names[first.scenarioSlot!]);
-      return { ...first, id, scenarioSlot: slot, scenarioBaseLatex: base, latex: scenarioLatex(base, names[slot]) };
+      const next = { ...first, id, scenarioSlot: slot, scenarioBaseLatex: base, latex: scenarioLatex(base, names[slot]) };
+      if (first.type === 'dataField' && first.transfer?.resultLatex) {
+        const resultBase = scenarioBaseFromLatex(first.transfer.resultLatex, names[first.scenarioSlot!]);
+        return { ...next, transfer: { ...first.transfer, resultLatex: scenarioLatex(resultBase, names[slot]) } };
+      }
+      return next;
     });
   });
 };
@@ -147,6 +165,12 @@ export const reconcileKpiScenarios = (config: Pick<KpiPoolConfig, 'dataSourceGro
     }
     const base = source.scenarioBaseLatex ?? (source.latex || (referencedKpi?.name.replace(/\s/g, '') ?? ''));
     const latex = scenarioLatex(base, scenarioNames[slot!]);
+    if (source.type === 'dataField' && source.transfer?.resultLatex) {
+      const suffix = previousScenarioSuffix(source.scenarioBaseLatex, source.latex) ?? scenarioNameLatex(scenarioNames[slot!]);
+      const resultBase = removeScenarioSuffix(source.transfer.resultLatex, suffix);
+      return [{ ...source, scenarioSlot: slot, scenarioBaseLatex: base, latex,
+        transfer: { ...source.transfer, resultLatex: scenarioLatex(resultBase, scenarioNames[slot!]) } }];
+    }
     return [{ ...source, scenarioSlot: slot, scenarioBaseLatex: base, latex }];
   });
   const sources = completeScenarioPairs(normalizedSources, scenarioNames);
@@ -154,22 +178,18 @@ export const reconcileKpiScenarios = (config: Pick<KpiPoolConfig, 'dataSourceGro
   const replacements = new Map<string, string>();
   for (const source of kpi.sources) {
     const next = sources.find((entry) => entry.id === source.id);
-    if (next && source.latex && next.latex !== source.latex) replacements.set(source.latex, next.latex);
+    if (next && source.latex) replacements.set(source.latex, next.latex);
+    if (source.type === 'dataField' && source.transfer?.resultLatex && next?.type === 'dataField' && next.transfer?.resultLatex)
+      replacements.set(source.transfer.resultLatex, next.transfer.resultLatex);
   }
   // Replace simultaneously, so one scenario's new expression cannot be replaced again.
-  const tokens = [...replacements.keys()].sort((a, b) => b.length - a.length);
-  const pattern = tokens.length ? new RegExp(tokens.map((token) => token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g') : undefined;
-  const replace = (text: string) => pattern ? text.replace(pattern, (token, offset: number) => {
-    if (/[\p{L}\p{N}]/u.test(token[0]) && /[\p{L}\p{N}]/u.test(text[offset - 1] ?? '')) return token;
-    if (/[\p{L}\p{N}]/u.test(token[token.length - 1]) && /[\p{L}\p{N}]/u.test(text[offset + token.length] ?? '')) return token;
-    return replacements.get(token)!;
-  }) : text;
+  const replace = latexReplacer(replacements);
   return { ...kpi, scenarioNames, sources,
-    ...(kpi.displayTransfer ? { displayTransfer: mapEquationWeight(kpi.displayTransfer, replace) } : {}),
+    ...(kpi.displayTransfer ? { displayTransfer: mapTransferExpressions(kpi.displayTransfer, replace) } : {}),
     description: { ...kpi.description, formulas: kpi.description.formulas.map((group) => ({ ...group, items: group.items.map((item) => ({ ...item, formula: replace(item.formula), leftExpression: replace(item.leftExpression), rightExpression: replace(item.rightExpression), terms: item.terms.map((term) => ({ ...term, term: replace(term.term) })) })) })) },
     spatialScales: Object.fromEntries(Object.entries(kpi.spatialScales).map(([key, scale]) => [key, {
       ...scale, formula: replace(scale.formula), leftExpression: replace(scale.leftExpression), rightExpression: replace(scale.rightExpression),
-      ...(scale.areaTransfer ? { areaTransfer: mapEquationWeight(scale.areaTransfer, replace) } : {})
+      ...(scale.areaTransfer ? { areaTransfer: mapTransferExpressions(scale.areaTransfer, replace) } : {})
     }])) as KpiMetric['spatialScales']
   };
 };

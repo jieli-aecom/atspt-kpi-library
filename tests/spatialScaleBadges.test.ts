@@ -6,16 +6,19 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { createBlankConfig, createBlankKpi } from '../src/configSchema.ts';
-import { basicLinkNetworks, displayTransferCall, resultTransferNetwork } from '../src/linkTransfers.ts';
+import { areaTransferIssue, displayTransferCall } from '../src/linkTransfers.ts';
 import { spatialScaleKeys } from '../src/types.ts';
 
 // Render the actual private App component with the same TSX harness used by other UI tests.
 const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
-const component = app.slice(app.indexOf('function SpatialScaleBadges('), app.indexOf('\nfunction FormulaDisplay('));
+const component = app.slice(app.indexOf('const transferExpressionItem ='), app.indexOf('\nfunction FormulaDisplay('));
 const compiled = ts.transpileModule(`${component}\nSpatialScaleBadges;`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React }
 }).outputText;
-const SpatialScaleBadges = runInNewContext(compiled, { React, spatialScaleKeys, basicLinkNetworks, displayTransferCall, resultTransferNetwork });
+const SpatialScaleBadges = runInNewContext(compiled, {
+  React, spatialScaleKeys, displayTransferCall, areaTransferIssue,
+  InteractiveFormulaPreview: ({ item }: { item: { rightExpression: string } }) => React.createElement('math', null, item.rightExpression)
+});
 
 function fixture() {
   const config = createBlankConfig();
@@ -59,23 +62,22 @@ test('an OSM basic unit displays a single network even if a stale transfer is pr
   assert.equal(text(), 'OSM Link');
 });
 
-test('only the selected source network gets the display destination on a multi-network KPI', () => {
+test('the configured link scale name follows the single basic network through display conflation', () => {
   const { config, kpi, text } = fixture();
-  delete kpi.linkNetwork;
-  kpi.linkNetworks = ['TDM', 'Rhino'];
-  kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_AVG' };
-  assert.match(text(), /TDM Link/);
-  assert.match(text(), /Rhino Link/);
-  assert.doesNotMatch(text(), /to OSM/);
-  kpi.displayTransfer.sourceNetwork = 'Rhino';
-  assert.match(text(), /Rhino Link to OSM Link/);
-  assert.doesNotMatch(text(), /TDM Link to OSM/);
-  assert.equal(text().match(/to OSM Link/g)?.length, 1);
   config.spatialScaleDefinitions.link.name = 'Segment';
-  assert.match(text(), /Rhino Segment to OSM Segment/);
-  kpi.linkNetworks.push('OSM');
-  assert.match(text(), /TDM Segment/);
-  assert.match(text(), /Rhino Segment/);
-  assert.equal(text().match(/OSM Segment/g)?.length, 1);
-  assert.doesNotMatch(text(), /to OSM/);
+  kpi.linkNetwork = 'Rhino';
+  assert.equal(text(), 'Rhino Segment');
+  kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_AVG' };
+  assert.equal(text(), 'Rhino Segment to OSM Segment');
+});
+
+test('the spatial summary previews the final expression or the named output of each completed transfer', () => {
+  const { kpi, text } = fixture();
+  kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_SUM', resultLatex: 'x_o', postExpression: 'x_o/100' };
+  kpi.spatialScales.taz = { ...kpi.spatialScales.taz, applicable: true,
+    areaTransfer: { operator: 'L2A_AVG', resultLatex: 'x_t' } };
+  assert.match(text(), /TDM Link to OSM Linkx_o\/100/);
+  assert.match(text(), /TAZL2A_AVGx_t/);
+  kpi.displayTransfer.operator = 'L2L_AVGW';
+  assert.doesNotMatch(text(), /x_o/);
 });

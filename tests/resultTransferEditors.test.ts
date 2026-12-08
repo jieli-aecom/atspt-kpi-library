@@ -36,7 +36,7 @@ function fixture() {
     }]
   }));
   const kpi = createBlankKpi();
-  kpi.linkNetworks = ['TMC', 'Rhino'];
+  kpi.linkNetwork = 'Rhino';
   kpi.spatialScales.link = { ...kpi.spatialScales.link, applicable: true, isBasicUnit: true };
   kpi.spatialScales.taz = { ...kpi.spatialScales.taz, applicable: true, areaTransfer: {} };
   kpi.description.formulas = [{ name: 'Weights', items: [{
@@ -62,51 +62,43 @@ function fixture() {
 }
 
 for (const group of ['L2L', 'L2A'] as const) {
-  test(`${group} result editor scopes weights and preserves its selected network through subsequent edits`, () => {
+  test(`${group} uses the basic network and retains named results and final expressions when a weight or operator changes`, () => {
     const { config, kpi, render } = fixture();
     const area = group === 'L2A';
     const current = () => render(area);
     const selection = () => area ? kpi.spatialScales.taz.areaTransfer : kpi.displayTransfer;
-    assert.equal(current().operator, undefined);
-    assert.deepEqual(elements(current().network.props.children).map(node => node.props.value), ['', 'TMC', 'Rhino']);
-
-    current().network.props.onChange({ target: { value: 'Rhino' } });
+    assert.equal(current().network, undefined);
     const op = transfers.transferOperators.find(op => op.id === `${group}_AVGW`)!;
     current().operator.props.onChange(op);
-    assert.equal(selection()?.sourceNetwork, 'Rhino');
+    assert.equal(selection()?.operator, op.id);
+    Object.assign(selection()!, { resultLatex: 'R_{Link}', postExpression: '2 R_{Link}' });
     assert.deepEqual(Array.from(current().weight.props.options, (option: any) => option.name), ['trips', 'Rhino weight']);
     const rhinoWeight = { type: 'dataField' as const, dataSourceId: 'Rhino', fieldId: 'w' };
     current().weight.props.onPick(rhinoWeight);
     assert.equal(selection()?.weight, rhinoWeight);
-    assert.equal(selection()?.sourceNetwork, 'Rhino');
+    assert.equal(selection()?.resultLatex, 'R_{Link}');
     const saved = transfers.reconcileLinkTransfers(config);
     const call = area ? transfers.areaTransferCall(saved, saved.kpis[0], 'taz') : transfers.displayTransferCall(saved, saved.kpis[0]);
     assert.equal(call?.arguments[1], 'Rhino');
     assert.equal(call?.arguments[3], rhinoWeight);
-    current().network.props.onChange({ target: { value: 'TMC' } });
-    assert.equal(selection()?.operator, op.id);
-    assert.equal(selection()?.sourceNetwork, 'TMC');
+    current().operator.props.onChange(transfers.transferOperators.find(op => op.id === `${group}_AVG`));
+    assert.equal(selection()?.postExpression, '2 R_{Link}');
     assert.equal(selection()?.weight, undefined);
-    assert.deepEqual(Array.from(current().weight.props.options, (option: any) => option.name), ['trips', 'TMC weight']);
+    assert.equal(current().weight, undefined);
+    current().operator.props.onChange(op);
     current().weight.props.onPick({ type: 'equation', leftExpression: 'trips' });
-    assert.equal(selection()?.sourceNetwork, 'TMC');
+    assert.equal(selection()?.weight?.type, 'equation');
     if (area) assert.equal(kpi.displayTransfer, undefined);
     else assert.deepEqual(kpi.spatialScales.taz.areaTransfer, {});
   });
 }
 
-test('singleton, multi-network OSM and independent area results expose the appropriate choices', () => {
+test('native OSM has no display transfer and still supports area transfers', () => {
   const { kpi, render } = fixture();
-  kpi.linkNetworks = ['TMC', 'OSM'];
+  kpi.linkNetwork = 'OSM';
   assert.equal(render().editor, null);
-  assert.equal(render(true).network.props.value, '');
-  render(true).network.props.onChange({ target: { value: 'OSM' } });
-  assert.equal(kpi.spatialScales.taz.areaTransfer?.sourceNetwork, 'OSM');
-  kpi.linkNetworks = undefined;
-  kpi.linkNetwork = 'Rhino';
-  assert.equal(render().network, undefined);
-  render().operator.props.onChange(transfers.transferOperators.find(op => op.id === 'L2L_AVG'));
-  assert.equal(kpi.displayTransfer?.targetNetwork, 'OSM');
-  assert.equal(kpi.displayTransfer?.operator, 'L2L_AVG');
-  assert.equal(kpi.displayTransfer?.sourceNetwork, undefined);
+  assert.equal(render(true).network, undefined);
+  render(true).operator.props.onChange(transfers.transferOperators.find(op => op.id === 'L2A_AVG'));
+  assert.equal(kpi.spatialScales.taz.areaTransfer?.operator, 'L2A_AVG');
+  assert.equal(kpi.displayTransfer, undefined);
 });

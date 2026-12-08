@@ -7,6 +7,7 @@ import ts from 'typescript';
 import { createBlankConfig, createBlankKpi } from '../src/configSchema.ts';
 import { genericSpatialUnits, spatialScaleDefinitionKeys, spatialScaleKeys } from '../src/types.ts';
 import { scenarioFormulaTokens } from '../src/scenarios.ts';
+import { citationFormulaOptions } from '../src/sourceTransferSymbols.ts';
 
 // Exercise the actual editor's rendered controls and measurement callback without
 // requiring a browser or relying on wall-clock performance assertions.
@@ -29,8 +30,8 @@ const kpi = { ...createBlankKpi(), scenarioType: 'Inter-Scenario' as const, scen
     { id: 'constant', type: 'variable' as const, variableId: 'constant', latex: 'Constant' }
   ] };
 
-function mount({ expanded = false, focused = false, limit = 8, width = 300, scrollWidth = 900, spatialScale, priorItems = [] }: {
-  expanded?: boolean; focused?: boolean; limit?: number; width?: number; scrollWidth?: number; spatialScale?: 'region'; priorItems?: ReturnType<typeof item>[];
+function mount({ expanded = false, focused = false, limit = 8, width = 300, scrollWidth = 900, spatialScale, transferResult, priorItems = [] }: {
+  expanded?: boolean; focused?: boolean; limit?: number; width?: number; scrollWidth?: number; spatialScale?: 'region'; transferResult?: string; priorItems?: ReturnType<typeof item>[];
 } = {}) {
   const refs: any[] = [];
   const states: any[] = [];
@@ -39,7 +40,7 @@ function mount({ expanded = false, focused = false, limit = 8, width = 300, scro
   let pendingCommit: (() => void) | undefined;
   const render = runInNewContext(compiled, {
     React, testExpanded: expanded, testFocused: focused, testLimit: limit, spatialScaleKeys, spatialScaleDefinitionKeys, genericSpatialUnits,
-    scenarioFormulaTokens, textInputDebounceMs: 250,
+    scenarioFormulaTokens, citationFormulaOptions, textInputDebounceMs: 250,
     formulaFieldDomains: () => [{ key: 'mode', name: 'Mode', options: ['Walk', 'Car'] }],
     formulaDimensions: () => [{ name: 'Year', options: ['2026'] }],
     latexIdentifier: (value: string) => value.replace(/\s+/g, ''),
@@ -56,7 +57,7 @@ function mount({ expanded = false, focused = false, limit = 8, width = 300, scro
     window: { addEventListener() {}, removeEventListener() {}, clearTimeout() {}, setTimeout(fn: () => void) { pendingCommit = fn; return 1; } },
     requestAnimationFrame: () => 1
   });
-  const tree = render({ config, kpi, item: item(), priorItems, spatialScale, onChange: (value: unknown) => commits.push(value) });
+  const tree = render({ config, kpi, item: item(), priorItems, spatialScale, rightOnly: Boolean(spatialScale), transferResult, onChange: (value: unknown) => commits.push(value) });
   const elements: any[] = [];
   const visit = (node: any) => {
     if (!node || typeof node !== 'object') return;
@@ -115,6 +116,20 @@ test('scale palettes retain priority shortcuts and include the final result only
   assert.ok(opened.buttons.some((button) => button.props.title === 'Formula result: Earlier'));
   assert.ok(!opened.buttons.some((button) => button.props.title === 'Formula result: Final'));
   assert.equal(opened.buttons.filter((button) => button.props.title === 'Spatial scale: Region').length, 1);
+});
+
+test('the follow-on scale equation offers its named transfer and all prior equation outputs', () => {
+  const transferResult = 'Travel_{Link,Period}';
+  const priorItems = [item('', 'UnnamedStep'), item('Final', 'FinalResult')];
+  const closed = mount({ spatialScale: 'region', transferResult, priorItems });
+  assert.equal(closed.buttons.length, 8);
+  assert.equal(closed.buttons[0].props.title, 'Insert transfer result');
+  closed.buttons[0].props.onClick();
+  closed.commit();
+  assert.deepEqual(JSON.parse(JSON.stringify(closed.commits)), [{ leftExpression: '', rightExpression: 'x+1' + transferResult, formula: 'x+1' + transferResult }]);
+  const opened = mount({ expanded: true, spatialScale: 'region', transferResult, priorItems });
+  assert.ok(opened.buttons.some(button => button.props.title === 'Formula result: UnnamedStep'));
+  assert.ok(opened.buttons.some(button => button.props.title === 'Last formula result: Final'));
 });
 
 test('keyboard focus retains the full shortcut tab order until focus leaves the strip', () => {

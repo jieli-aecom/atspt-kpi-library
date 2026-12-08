@@ -147,7 +147,8 @@ test('optional Excel columns export named P2L and L2L arguments for each source 
   kpi.scenarioNames = ['Baseline', 'Build'];
   const observation = kpi.sources[0];
   kpi.sources = [
-    { ...observation, id: 'before', scenarioSlot: 0 }, { ...observation, id: 'after', scenarioSlot: 1 },
+    { ...observation, id: 'before', scenarioSlot: 0, latex: 'v_{0}' },
+    { ...observation, id: 'after', scenarioSlot: 1, latex: 'v_{1}', transfer: { ...observation.transfer!, resultLatex: 'u_{1}' } },
     { ...weight('sensors', 'volume'), id: 'volume', latex: 'n', transfer: { targetNetwork: 'Rhino', operator: 'P2L_SUM' } }
   ];
   config.kpis = [kpi];
@@ -162,7 +163,21 @@ test('optional Excel columns export named P2L and L2L arguments for each source 
     assert.ok(line, `Missing ${scenario} citation`);
     assert.ok(line.includes('L2L_INVAVGW(T=TDM, S=TMC, V=Speed & Flow.speed, W=Speed & Flow.count)'));
   }
-  assert.ok(lines.some((line) => line.includes('P2L_SUM(T=Rhino, P=Count stations, V=Count stations.volume)')));
+  assert.ok(lines[0].endsWith('v_{0} (TMC Link) → v_{\\mathrm{TDM}, 0} (TDM Link)'));
+  assert.ok(lines[1].endsWith('v_{1} (TMC Link) → u_{1} (TDM Link)'));
+  assert.equal(lines[2], 'P2L_SUM(T=Rhino, P=Count stations, V=Count stations.volume)');
+  const [exported] = buildSystematicJsonExport(config, [kpi]).KPIs;
+  const [before, after, points] = exported.Source;
+  assert.equal(before.type, 'dataField');
+  assert.equal(after.type, 'dataField');
+  assert.equal(points.type, 'dataField');
+  assert.deepEqual(before.transfer?.symbols, {
+    original: { network: 'TMC', latex: 'v_{0}' }, conflated: { network: 'TDM', latex: 'v_{\\mathrm{TDM}, 0}' }
+  });
+  assert.deepEqual(after.transfer?.symbols, {
+    original: { network: 'TMC', latex: 'v_{1}' }, conflated: { network: 'TDM', latex: 'u_{1}' }
+  });
+  assert.equal(points.transfer?.symbols, undefined);
   assert.equal(cellText(sheet, 'C4'), 'L2L_INVAVGW(T=OSM, S=TDM, V=Calculated KPI (Network speed), W=Travel Model.travel)');
   for (const [key, label] of [['sourceConflations', 'Source Conflations'], ['displayConflation', 'Display Conflation']] as const) {
     const only = await conflationSheet(config, [key]);
@@ -257,43 +272,39 @@ test('scenario renaming follows equation weights on both the OSM and area transf
   assert.deepEqual(renamed.displayTransfer?.weight, renamed.spatialScales.taz.areaTransfer?.weight);
 });
 
-test('Excel, JSON and weight citations follow each result transfer’s selected basic network', async () => {
-  const { config, kpi, dependent } = fixture();
-  const mixed: KpiMetric = {
-    ...kpi, linkNetwork: undefined, linkNetworks: ['TDM', 'TMC', 'Rhino'], sources: [],
-    displayTransfer: { ...kpi.displayTransfer, sourceNetwork: 'TDM' },
-    spatialScales: { ...kpi.spatialScales,
-      taz: { ...kpi.spatialScales.taz, applicable: true, areaTransfer: { sourceNetwork: 'Rhino', operator: 'L2A_SUM' } },
-      region: { ...kpi.spatialScales.region, applicable: true,
-        areaTransfer: { sourceNetwork: 'TMC', operator: 'L2A_AVGW', weight: weight('observations', 'count') } }
-    }
+test('Excel and JSON retain the named result and final expression of each spatial transfer', async () => {
+  const { config, kpi } = fixture();
+  const metric: KpiMetric = {
+    ...kpi, displayTransfer: { ...kpi.displayTransfer, resultLatex: 's_{OSM}', postExpression: '2s_{OSM}' }
   };
-  config.kpis = [mixed, dependent];
-  const exportKpi = () => JSON.parse(JSON.stringify(buildSystematicJsonExport(config, [mixed]))).KPIs[0];
-  const displayRows = async () => cellText(await conflationSheet({ ...config, kpis: [mixed] }, ['displayConflation']), 'A4').split('\n');
-  const areaRows = [
-    'L2A_SUM(A=TAZ, S=Rhino, V=Calculated KPI (Network speed))',
-    'L2A_AVGW(A=Region, S=TMC, V=Calculated KPI (Network speed), W=observations.count)'
-  ];
-  assert.deepEqual(await displayRows(), [
-    'L2L_INVAVGW(T=OSM, S=TDM, V=Calculated KPI (Network speed), W=model.travel)', ...areaRows
-  ]);
-  const exported = exportKpi();
-  assert.deepEqual(exported.LinkNetworks, ['TDM', 'TMC', 'Rhino']);
-  assert.equal(exported.LinkNetwork, undefined);
-  assert.equal(exported.DisplayTransfer.call.arguments[1], 'TDM');
-  assert.equal(exported['Spatial Scales'].taz.areaTransfer.call.arguments[1], 'Rhino');
-  assert.equal(exported['Spatial Scales'].region.areaTransfer.call.arguments[1], 'TMC');
-  assert.deepEqual(exported.Source.map((item) => item.fieldId), ['travel', 'count']);
-  assert.equal(sourceStatus(config, dependent), 'Stand-In');
+  metric.spatialScales.taz = { ...metric.spatialScales.taz, applicable: true,
+    areaTransfer: { operator: 'L2A_SUM', resultLatex: 's_{TAZ}', postExpression: 's_{TAZ}/100' } };
+  config.kpis = [metric];
 
-  mixed.linkNetworks!.push('OSM');
-  assert.deepEqual(await displayRows(), areaRows);
-  const native = exportKpi();
-  assert.deepEqual(native.LinkNetworks, ['TDM', 'TMC', 'Rhino', 'OSM']);
+  const exportCell = async () => cellText(await conflationSheet(config, ['displayConflation']), 'A4');
+  const exportJson = () => JSON.parse(JSON.stringify(buildSystematicJsonExport(config, [metric]))).KPIs[0];
+  assert.deepEqual((await exportCell()).split('\n'), [
+    's_{OSM} = L2L_INVAVGW(T=OSM, S=TDM, V=Calculated KPI (Network speed), W=model.travel)',
+    'Final expression: 2s_{OSM}',
+    's_{TAZ} = L2A_SUM(A=TAZ, S=TDM, V=Calculated KPI (Network speed))',
+    'Final expression: s_{TAZ}/100'
+  ]);
+  const exported = exportJson();
+  assert.equal(exported.LinkNetwork, 'TDM');
+  assert.equal(exported.DisplayTransfer.resultLatex, 's_{OSM}');
+  assert.equal(exported.DisplayTransfer.postExpression, '2s_{OSM}');
+  assert.equal(exported.DisplayTransfer.call.arguments[1], 'TDM');
+  const area = exported['Spatial Scales'].taz.areaTransfer;
+  assert.equal(area.resultLatex, 's_{TAZ}');
+  assert.equal(area.postExpression, 's_{TAZ}/100');
+  assert.equal(area.call.arguments[1], 'TDM');
+
+  metric.linkNetwork = 'OSM';
+  const native = exportJson();
+  assert.equal(native.LinkNetwork, 'OSM');
   assert.equal(native.DisplayTransfer, undefined);
-  assert.equal(native['Spatial Scales'].region.areaTransfer.call.arguments[1], 'TMC');
-  assert.deepEqual(native.Source.map((item) => item.fieldId), ['count']);
-  assert.equal(sourceStatus(config, dependent), 'Partial');
+  assert.equal(native['Spatial Scales'].taz.areaTransfer.call.arguments[1], 'OSM');
+  assert.equal(await exportCell(), 's_{TAZ} = L2A_SUM(A=TAZ, S=OSM, V=Calculated KPI (Network speed))\nFinal expression: s_{TAZ}/100');
+  assert.deepEqual(native.Source.map((item) => item.fieldId), ['speed', 'count']);
   assert.deepEqual(traceKpiSupport(config, weight('model', 'travel')), []);
 });

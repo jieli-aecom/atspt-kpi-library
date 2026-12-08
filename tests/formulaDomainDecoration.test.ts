@@ -9,6 +9,7 @@ import { indexedScaleLatex } from '../src/globalDefinitions.ts';
 import { createBlankConfig } from '../src/configSchema.ts';
 import { kpiCatalogChangeAffectsRow } from '../src/kpiCatalogChanges.ts';
 import { transferWeightFields } from '../src/kpiSourceDependencies.ts';
+import { citationFormulaOptions } from '../src/sourceTransferSymbols.ts';
 
 // Exercise the actual renderer without mounting the application's browser UI.
 const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
@@ -16,9 +17,9 @@ const renderer = app.slice(app.indexOf('const formulaDecorationCache ='), app.in
 const domainTokens = app.slice(app.indexOf('  const fieldDomainTokens = useMemo('), app.indexOf('  const referencedKpiNames = JSON.stringify'));
 const compiled = ts.transpileModule(`${renderer}
 function getDomainTokens(config, kpi) { ${domainTokens} return fieldDomainTokens; }
-({ decorateFormulaTokens, getDomainTokens, formulaTokenTarget, spatialScaleFormulaTokens, unusedKpiSourceIds });`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-const { decorateFormulaTokens, getDomainTokens, formulaTokenTarget, spatialScaleFormulaTokens, unusedKpiSourceIds } = runInNewContext(compiled, {
-  transferWeightFields,
+({ decorateFormulaTokens, getDomainTokens, formulaTokenTarget, spatialScaleFormulaTokens, unusedKpiSourceIds, sourceFormulaTokens });`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+const { decorateFormulaTokens, getDomainTokens, formulaTokenTarget, spatialScaleFormulaTokens, unusedKpiSourceIds, sourceFormulaTokens } = runInNewContext(compiled, {
+  transferWeightFields, citationFormulaOptions,
   katex, spatialScaleKeys: [], spatialScaleLabels: {}, genericSpatialUnits, spatialScaleDefinitionKeys, indexedScaleLatex,
   useMemo: (fn: () => unknown) => fn(),
   formulaFieldDomains: (config: { domains: unknown[] }) => config.domains,
@@ -285,4 +286,20 @@ test('unused sources include aggregation usage, exclude prose, and update when f
   assert.deepEqual([...unusedKpiSourceIds(config, withAreaOperator)], ['custom']);
   kpi.spatialScales.city.formula = '';
   assert.deepEqual([...unusedKpiSourceIds(config, kpi)], ['custom']);
+});
+
+test('raw and conflated link symbols share field highlighting and count as usage in post-transfer equations', () => {
+  const config = createBlankConfig();
+  config.dataSources = [{ id: 't', name: 'Roads', spatialUnit: 'Link', linkNetwork: 'TMC', fieldGroups: [],
+    fields: [{ id: 'f', name: 'Flow', dataType: 'number', status: 'Ready', meaning: '', details: '', options: [], preferredLatex: '', valueUnit: '', preprocessingNeeded: false }] }];
+  const field = { id: 's', type: 'dataField', dataSourceId: 't', fieldId: 'f', latex: 'f',
+    transfer: { targetNetwork: 'Rhino', operator: 'L2L_SUM', resultLatex: 'g' } };
+  const semantic = sourceFormulaTokens(config, field);
+  assert.deepEqual(Array.from(semantic, (token: any) => [token.latex, token.kind, token.target.sourceId]), [['f', 'source', 's'], ['g', 'source', 's']]);
+  assert.match(semantic[1].label, /Conflated · Rhino Link/);
+  assert.equal((decorateFormulaTokens('f+g', semantic).decorated.match(/formula-source-token/g) ?? []).length, 2);
+  const kpi = { sources: [field], description: { formulas: [] }, spatialScales: {}, displayTransfer: { postExpression: 'other + g' } };
+  assert.equal(unusedKpiSourceIds(config, kpi).size, 0);
+  kpi.displayTransfer.postExpression = '';
+  assert.deepEqual([...unusedKpiSourceIds(config, kpi)], ['s']);
 });

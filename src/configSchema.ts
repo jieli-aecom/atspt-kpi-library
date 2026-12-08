@@ -5,8 +5,9 @@ import { hasUniqueKpiNumbers, isKpiNumber, reconcileKpiNumbers } from './kpiNumb
 import { defaultSpatialScaleDefinitions, spatialScaleDefinitionKeys, sourceTableUnitLatex } from './types.js';
 import { sourceTableUnit } from './types.js';
 import { migrateParcelTerminology } from './parcelTerminology.js';
-import { normalizeScenarioNames, reconcileKpiScenarios, migrateScenarioDecoration } from './scenarios.js';
-import { isLinkNetwork, isTransferOperatorId, mapEquationWeight, reconcileLinkTransfers } from './linkTransfers.js';
+import { normalizeScenarioNames, reconcileKpiScenarios, migrateScenarioDecoration, scenarioBaseFromLatex, scenarioLatex } from './scenarios.js';
+import { isLinkNetwork, isTransferOperatorId, mapTransferExpressions, reconcileLinkTransfers } from './linkTransfers.js';
+import { networkQualifiedLatex, sourceTransferSymbols, uniqueTransferLatex } from './sourceTransferSymbols.js';
 import { z } from 'zod';
 import { sourceStatuses, fieldStatus } from './sourceStatus.js';
 import {
@@ -83,9 +84,10 @@ const transferWeightSchema = z.discriminatedUnion('type', [
 ]);
 const operatorSelectionSchema = z.object({
   operator: z.custom<TransferOperatorId>(isTransferOperatorId).optional(),
+  resultLatex: z.string().optional(),
   weight: transferWeightSchema.optional()
 });
-const areaTransferSchema = operatorSelectionSchema.extend({ sourceNetwork: z.enum(linkNetworks).optional() });
+const areaTransferSchema = operatorSelectionSchema.extend({ sourceNetwork: z.enum(linkNetworks).optional(), postExpression: z.string().optional() });
 const linkTransferSchema = operatorSelectionSchema.extend({ targetNetwork: z.enum(linkNetworks) });
 const resultLinkTransferSchema = areaTransferSchema.extend({ targetNetwork: z.enum(linkNetworks) });
 const spatialScaleSchema = z.object({
@@ -102,6 +104,7 @@ const repairTransferSelection = (raw: Record<string, unknown>): AreaTransfer => 
   const weight = transferWeightSchema.safeParse(raw.weight);
   return {
     ...(isTransferOperatorId(raw.operator) ? { operator: raw.operator } : {}),
+    ...(typeof raw.resultLatex === 'string' ? { resultLatex: raw.resultLatex } : {}),
     ...(weight.success ? { weight: weight.data } : {})
   };
 };
@@ -109,8 +112,11 @@ const repairLinkTransfer = (raw: unknown): LinkTransfer | undefined => {
   if (isRecord(raw) && isLinkNetwork(raw.targetNetwork)) return { targetNetwork: raw.targetNetwork, ...repairTransferSelection(raw) };
 };
 const repairAreaTransfer = (raw: Record<string, unknown>): AreaTransfer => {
-  if (raw.sourceNetwork !== undefined && !isLinkNetwork(raw.sourceNetwork)) return {};
-  return { ...repairTransferSelection(raw), ...(isLinkNetwork(raw.sourceNetwork) ? { sourceNetwork: raw.sourceNetwork } : {}) };
+  const post = typeof raw.postExpression === 'string' ? { postExpression: raw.postExpression } : {};
+  if (raw.sourceNetwork !== undefined && !isLinkNetwork(raw.sourceNetwork)) {
+    return { ...post, ...(typeof raw.resultLatex === 'string' ? { resultLatex: raw.resultLatex } : {}) };
+  }
+  return { ...repairTransferSelection(raw), ...post, ...(isLinkNetwork(raw.sourceNetwork) ? { sourceNetwork: raw.sourceNetwork } : {}) };
 };
 
 const kpiSourceItemSchema = z.discriminatedUnion('type', [
@@ -295,7 +301,6 @@ const defaultFocusSchema = z.object({
 
 const kpiSchema = z.object({
   linkNetwork: z.enum(linkNetworks).optional(),
-  linkNetworks: z.array(z.enum(linkNetworks)).optional(),
   displayTransfer: resultLinkTransferSchema.optional(),
   legacyOsmTransferPending: z.literal(true).optional(),
   displayNumber: z.number().finite().nullable(),
@@ -2765,6 +2770,7 @@ export class UnsupportedSchemaVersionError extends Error {
 }
 
 const LINK_NETWORK_SCHEMA_VERSION = 59;
+const TRANSFER_EQUATIONS_SCHEMA_VERSION = 62;
 const migrateLinkNetworks = (config: KpiPoolConfig): KpiPoolConfig => ({
   ...config,
   dataSources: config.dataSources.map(table => table.spatialUnit === config.spatialScaleDefinitions.link.name
@@ -2772,6 +2778,40 @@ const migrateLinkNetworks = (config: KpiPoolConfig): KpiPoolConfig => ({
   kpis: config.kpis.map(kpi => kpi.spatialScales.link.applicable && kpi.spatialScales.link.isBasicUnit
     ? { ...kpi, linkNetwork: 'TDM', ...(!kpi.displayTransfer ? { legacyOsmTransferPending: true } : {}) } : kpi)
 });
+
+/** In older L2L citations the visible symbol denoted the transferred value in authored equations. */
+const migrateSourceTransferSymbols = (config: KpiPoolConfig): KpiPoolConfig => {
+  const kpis = config.kpis.map(kpi => {
+    if (!kpi.sources.some(source => source.type === 'dataField' && source.transfer?.operator?.startsWith('L2L_') && source.transfer.resultLatex === undefined)) return kpi;
+    const reserved = new Set([
+      ...kpi.sources.flatMap(source => [source.latex, source.type === 'dataField' ? source.transfer?.resultLatex : undefined]),
+      ...kpi.description.formulas.flatMap(group => group.items.flatMap(item => [item.leftExpression, ...item.terms.map(term => term.term)])),
+      ...spatialScaleKeys.map(scale => kpi.spatialScales[scale].areaTransfer?.resultLatex),
+      kpi.displayTransfer?.resultLatex, ...config.logic.map(item => item.latex)
+    ].filter((symbol): symbol is string => !!symbol));
+    const sources = kpi.sources.map(source => {
+      if (source.type !== 'dataField' || !source.transfer || source.transfer.resultLatex !== undefined) return source;
+      const symbols = sourceTransferSymbols(config, source);
+      if (!symbols) return source;
+      const scenario = source.scenarioSlot === undefined ? undefined : kpi.scenarioNames[source.scenarioSlot];
+      const base = scenario ? source.scenarioBaseLatex ?? scenarioBaseFromLatex(source.latex, scenario) : source.latex;
+      const candidate = networkQualifiedLatex(base, symbols.original.network);
+      const reservedBases = new Set(reserved);
+      let rawBase = uniqueTransferLatex(candidate, reservedBases);
+      let latex = scenario ? scenarioLatex(rawBase, scenario) : rawBase;
+      while (reserved.has(latex)) {
+        reservedBases.add(rawBase);
+        rawBase = uniqueTransferLatex(candidate, reservedBases);
+        latex = scenario ? scenarioLatex(rawBase, scenario) : rawBase;
+      }
+      reserved.add(latex);
+      return { ...source, latex, ...(scenario || source.scenarioBaseLatex !== undefined ? { scenarioBaseLatex: rawBase } : {}),
+        transfer: { ...source.transfer, resultLatex: source.latex } };
+    });
+    return sources.every((source, index) => source === kpi.sources[index]) ? kpi : { ...kpi, sources };
+  });
+  return kpis.every((kpi, index) => kpi === config.kpis[index]) ? config : { ...config, kpis };
+};
 
 export const repairConfig = (input: unknown): RepairResult => {
   const inputSchemaVersion = isRecord(input) ? Number(input.schemaVersion) : Number.NaN;
@@ -2796,7 +2836,9 @@ export const repairConfig = (input: unknown): RepairResult => {
     const migrated = inputSchemaVersion < LINK_NETWORK_SCHEMA_VERSION ? migrateLinkNetworks(candidate) : candidate;
     const kpis = migrated.kpis.map((kpi) => reconcileKpiScenarios(migrated, kpi));
     const config = kpis.every((kpi, index) => kpi === migrated.kpis[index]) ? migrated : { ...migrated, kpis };
-    return { config: reconcileLinkTransfers(config), warnings: compatibleUpgrade ? [`Upgraded schema version ${inputSchemaVersion} to ${CURRENT_SCHEMA_VERSION}.`] : [] };
+    const warnings = compatibleUpgrade ? [`Upgraded schema version ${inputSchemaVersion} to ${CURRENT_SCHEMA_VERSION}.`] : [];
+    const reconciled = reconcileLinkTransfers(config, warnings);
+    return { config: inputSchemaVersion < TRANSFER_EQUATIONS_SCHEMA_VERSION ? migrateSourceTransferSymbols(reconciled) : reconciled, warnings };
   }
 
   const warnings: string[] = [];
@@ -3037,14 +3079,15 @@ export const repairConfig = (input: unknown): RepairResult => {
           const current = kpi.spatialScales[scale];
           const rightExpression = replaceMigratedLatex(current.rightExpression);
           return [scale, { ...current, formula: rightExpression, leftExpression: '', rightExpression,
-            ...(current.areaTransfer ? { areaTransfer: mapEquationWeight(current.areaTransfer, replaceMigratedLatex) } : {})
+            ...(current.areaTransfer ? { areaTransfer: mapTransferExpressions(current.areaTransfer, replaceMigratedLatex) } : {})
           }];
         })) as KpiMetric['spatialScales'];
 
     return {
       ...kpi,
-      sources: nextSources,
-      ...(kpi.displayTransfer && sourceLatexReplacements.size ? { displayTransfer: mapEquationWeight(kpi.displayTransfer, replaceMigratedLatex) } : {}),
+      sources: sourceLatexReplacements.size ? nextSources.map(source => source.type === 'dataField' && source.transfer
+        ? { ...source, transfer: mapTransferExpressions(source.transfer, replaceMigratedLatex) } : source) : nextSources,
+      ...(kpi.displayTransfer && sourceLatexReplacements.size ? { displayTransfer: mapTransferExpressions(kpi.displayTransfer, replaceMigratedLatex) } : {}),
       description,
       spatialScales,
       prerequisite: {
@@ -3092,7 +3135,9 @@ export const repairConfig = (input: unknown): RepairResult => {
   repaired.kpis = repaired.kpis.map((kpi) => reconcileKpiScenarios(repaired, kpi));
   repaired.dataSources = reconcileFieldSources(repaired, warnings);
   const needsLinkMigration = !Number.isFinite(inputSchemaVersion) || inputSchemaVersion < LINK_NETWORK_SCHEMA_VERSION;
-  const reconciled = reconcileLinkTransfers(needsLinkMigration ? migrateLinkNetworks(repaired) : repaired);
+  const linkConfig = reconcileLinkTransfers(needsLinkMigration ? migrateLinkNetworks(repaired) : repaired, warnings);
+  const needsSymbolMigration = !Number.isFinite(inputSchemaVersion) || inputSchemaVersion < TRANSFER_EQUATIONS_SCHEMA_VERSION;
+  const reconciled = needsSymbolMigration ? migrateSourceTransferSymbols(linkConfig) : linkConfig;
   const parsed = kpiPoolConfigSchema.safeParse(reconciled);
   if (!parsed.success) {
     warnings.push('The repaired configuration still had validation issues; preserved the repaired data for review.');

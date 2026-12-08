@@ -4,11 +4,12 @@ import { createBlankConfig, createBlankKpi, prepareForExport, repairConfig } fro
 import { applyConfigDeletions, mergeConcurrentConfig } from '../src/configMerge.ts';
 import { linkConfigurationIssue } from '../src/linkConfigurationIssue.ts';
 import {
-  areaTransferCall, areaTransferIssue, basicLinkNetworks, createTransferCall, displayTransferCall, displayTransferIssue, reconcileLinkTransfers,
-  resultTransferNetwork, sourceSpatialLabel, sourceTransferCall, sourceTransferIssue, supportsAreaTransfer, transferOperators, withBasicLinkNetworks
+  areaTransferCall, areaTransferIssue, createTransferCall, displayTransferCall, displayTransferIssue, reconcileLinkTransfers,
+  resultTransferNetwork, sourceSpatialLabel, sourceTransferCall, sourceTransferIssue, supportsAreaTransfer, transferOperators, withBasicLinkNetwork, mapTransferExpressions
 } from '../src/linkTransfers.ts';
 import type { DataSource, DataSourceField, KpiDataFieldSource, LinkTransfer } from '../src/types.ts';
 import { CURRENT_SCHEMA_VERSION, linkNetworks, spatialScaleKeys } from '../src/types.ts';
+import { scenarioLatex } from '../src/scenarios.ts';
 
 const field = (id: string): DataSourceField => ({
   id, name: id, status: 'Ready', meaning: '', details: '', preprocessingNeeded: false,
@@ -66,87 +67,108 @@ test('schema 59 upgrades without changing typed networks, configured OSM transfe
   assert.equal(upgraded.kpis[0].legacyOsmTransferPending, undefined);
 });
 
-test('v60 singleton KPIs retain implicit result sources while multi-network selections normalize on reload', () => {
+test('v61 migration retains a configured display source and clears only incompatible or ambiguous area bindings', () => {
   const { config, kpi } = fixture();
-  kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_SUM' };
-  const previous = { ...repairConfig(config).config, schemaVersion: 60 };
-  const migrated = repairConfig(previous).config;
-  assert.deepEqual(migrated, { ...previous, schemaVersion: CURRENT_SCHEMA_VERSION });
-  assert.equal(resultTransferNetwork(migrated.kpis[0], migrated.kpis[0].displayTransfer), 'Rhino');
-  assert.deepEqual(displayTransferCall(migrated, migrated.kpis[0])?.arguments.slice(0, 2), ['OSM', 'Rhino']);
-  const raw = { ...kpi, linkNetwork: 'OSM', linkNetworks: ['Rhino', 'TDM', 'Rhino', 'invalid'] };
-  const repaired = repairConfig({ ...config, kpis: [raw] }).config;
-  assert.deepEqual(repaired.kpis[0].linkNetworks, ['TDM', 'Rhino']);
-  assert.equal(repaired.kpis[0].linkNetwork, undefined);
-  assert.equal(resultTransferNetwork(repaired.kpis[0], repaired.kpis[0].displayTransfer), undefined);
-  assert.equal(displayTransferCall(repaired, repaired.kpis[0]), undefined);
-  const only = repairConfig({ ...config, kpis: [{ ...kpi, linkNetworks: ['TMC', 'TMC'] }] }).config.kpis[0];
-  assert.equal(only.linkNetwork, 'TMC');
-  assert.equal(only.linkNetworks, undefined);
-  const empty = repairConfig({ ...config, kpis: [{ ...kpi, linkNetworks: [] }] }).config.kpis[0];
-  assert.deepEqual(basicLinkNetworks(empty), []);
-  assert.equal(empty.displayTransfer, undefined);
+  kpi.name = 'Link volume';
+  kpi.displayTransfer = { targetNetwork: 'OSM', sourceNetwork: 'TMC', operator: 'L2L_SUM' };
+  const region = { ...kpi.spatialScales.region, applicable: true, formula: 'original', rightExpression: 'original', aggregationMethod: 'Existing explanation' };
+  const annotations = { resultLatex: 'areaValue', postExpression: 'areaValue / 100' };
+  kpi.spatialScales.region = { ...region, areaTransfer: { sourceNetwork: 'Rhino', operator: 'L2A_SUMW', weight: { type: 'dataField', dataSourceId: 'volumes', fieldId: 'w' }, ...annotations } };
+  kpi.spatialScales.cell = { ...region, areaTransfer: { operator: 'L2A_MIN' } };
+  kpi.spatialScales.taz = { ...region, areaTransfer: { sourceNetwork: 'TMC', operator: 'L2A_MAX' } };
+  const reload = repairConfig({ ...config, schemaVersion: 61, kpis: [{ ...kpi, linkNetworks: ['Rhino', 'TMC'] }] });
+  const saved = reload.config.kpis[0];
+  assert.equal(saved.linkNetwork, 'TMC');
+  assert.equal('linkNetworks' in saved, false);
+  assert.deepEqual(saved.displayTransfer, kpi.displayTransfer);
+  assert.deepEqual(saved.spatialScales.region, { ...region, areaTransfer: annotations });
+  assert.deepEqual(saved.spatialScales.cell.areaTransfer, {});
+  assert.deepEqual(saved.spatialScales.taz, kpi.spatialScales.taz);
+  assert.ok(reload.warnings.some(message => message.includes('Link volume') && message.includes('Region') && message.includes('Rhino')));
+  assert.ok(reload.warnings.some(message => message.includes('Cell') && message.includes('unspecified')));
+  assert.equal(displayTransferCall(reload.config, saved)?.arguments[1], 'TMC');
+  assert.equal(areaTransferCall(reload.config, saved, 'region'), undefined);
+  assert.equal(areaTransferCall(reload.config, saved, 'taz')?.arguments[1], 'TMC');
+  assert.deepEqual(repairConfig(reload.config).warnings, []);
 });
 
-test('adding basic networks retains calls, removing a bound source requires a fresh operator, and OSM keeps area aggregation', () => {
+test('legacy v61 selection prioritizes display, native OSM, a configured area source, then the first canonical network', () => {
   const { config, kpi } = fixture();
-  kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_AVGW', weight: { type: 'dataField', dataSourceId: 'volumes', fieldId: 'w' } };
-  kpi.spatialScales.taz.applicable = true;
-  kpi.spatialScales.taz.areaTransfer = { operator: 'L2A_SUMW', weight: kpi.displayTransfer.weight };
-  const multi = withBasicLinkNetworks(kpi, ['Rhino', 'TMC', 'Rhino']);
-  assert.deepEqual(basicLinkNetworks(multi), ['TMC', 'Rhino']);
-  assert.deepEqual(multi.displayTransfer, { ...kpi.displayTransfer, sourceNetwork: 'Rhino' });
-  assert.equal(multi.spatialScales.taz.areaTransfer?.sourceNetwork, 'Rhino');
-  assert.equal(displayTransferCall(config, multi)?.arguments[1], 'Rhino');
-  assert.equal(areaTransferCall(config, multi, 'taz')?.arguments[1], 'Rhino');
-  assert.equal(withBasicLinkNetworks(multi, ['Rhino', 'TMC']), multi);
-  const other = withBasicLinkNetworks(multi, ['TMC']);
-  assert.equal(other.linkNetworks, undefined);
-  assert.equal(other.linkNetwork, 'TMC');
-  assert.deepEqual(other.displayTransfer, { targetNetwork: 'OSM' });
-  assert.deepEqual(other.spatialScales.taz.areaTransfer, {});
-  assert.equal(displayTransferCall(config, other), undefined);
-  assert.equal(areaTransferCall(config, other, 'taz'), undefined);
-  const osm = withBasicLinkNetworks(multi, ['OSM', 'Rhino']);
-  assert.equal(osm.displayTransfer, undefined);
-  assert.equal(displayTransferIssue(config, osm), undefined);
-  assert.equal(areaTransferCall(config, osm, 'taz')?.arguments[1], 'Rhino');
-  const none = withBasicLinkNetworks(osm, []);
-  assert.deepEqual(basicLinkNetworks(none), []);
-  assert.equal(none.spatialScales.taz.areaTransfer, undefined);
-  const legacy = { ...kpi, linkNetwork: 'TDM' as const, legacyOsmTransferPending: true as const, displayTransfer: undefined };
-  assert.equal(withBasicLinkNetworks(legacy, ['TDM']).legacyOsmTransferPending, true);
-  assert.equal(withBasicLinkNetworks(legacy, ['TDM', 'TMC']).legacyOsmTransferPending, undefined);
+  const load = (networks: string[]) => repairConfig({ ...config, schemaVersion: 61, kpis: [{ ...kpi, linkNetwork: undefined, linkNetworks: networks }] }).config.kpis[0];
+  kpi.spatialScales.region = { ...kpi.spatialScales.region, applicable: true, areaTransfer: { operator: 'L2A_MIN', sourceNetwork: 'Rhino' } };
+  assert.equal(load(['Rhino', 'TMC']).linkNetwork, 'Rhino');
+  assert.equal(load(['Rhino', 'OSM']).linkNetwork, 'OSM');
+  kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_AVG', sourceNetwork: 'TMC' };
+  assert.equal(load(['Rhino', 'OSM', 'TMC']).linkNetwork, 'TMC');
+  delete kpi.displayTransfer;
+  delete kpi.spatialScales.region.areaTransfer;
+  assert.equal(load(['Rhino', 'TMC']).linkNetwork, 'TMC');
+  assert.equal(load(['Rhino', 'Rhino']).linkNetwork, 'Rhino');
+  assert.equal(load([]).linkNetwork, undefined);
 });
 
-test('multi-network display and area operators each bind one chosen result network and validate W against it', () => {
-  const { config, kpi } = fixture();
-  const multi = withBasicLinkNetworks(kpi, ['TMC', 'Rhino']);
-  config.kpis = [multi];
-  multi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_AVGW' };
-  multi.spatialScales.region.applicable = true;
-  const settings = multi.spatialScales.region;
-  settings.areaTransfer = { operator: 'L2A_AVGW' };
-  assert.match(displayTransferIssue(config, multi)!, /source network/);
-  assert.match(areaTransferIssue(config, multi, 'region')!, /source network/);
-  multi.displayTransfer.sourceNetwork = 'TMC';
-  multi.displayTransfer.weight = { type: 'dataField', dataSourceId: 'volumes', fieldId: 'w' };
-  settings.areaTransfer.sourceNetwork = 'Rhino';
-  settings.areaTransfer.weight = { type: 'dataField', dataSourceId: 'speeds', fieldId: 'w' };
-  assert.match(displayTransferIssue(config, multi)!, /TMC/);
-  assert.match(areaTransferIssue(config, multi, 'region')!, /Rhino/);
-  multi.displayTransfer.weight.dataSourceId = 'speeds';
-  settings.areaTransfer.weight.dataSourceId = 'volumes';
-  assert.equal(linkConfigurationIssue(config), undefined);
+test('source transfer migration preserves old L2L result symbols and equations, disambiguates raw symbols, and leaves points alone', () => {
+  const { config, kpi, value } = fixture();
+  const src = citation(value, { targetNetwork: 'TDM', operator: 'L2L_SUM' });
+  const point = citation(config.dataSources[1], { targetNetwork: 'OSM', operator: 'P2L_AVG' });
+  point.latex = 'p';
+  const collision = '{v}_{\\mathrm{Rhino}}';
+  kpi.sources = [src, point, { id: 'reserved', type: 'custom', name: 'Existing', latex: collision }];
+  kpi.description.formulas = [{ name: '', items: [{ tag: '', formula: 'total = v + p', leftExpression: 'total', rightExpression: 'v + p', generalExplanation: '', terms: [] }] }];
+  const old = { ...config, schemaVersion: 61 };
+  const saved = repairConfig(old).config;
+  const raw = saved.kpis[0].sources[0] as KpiDataFieldSource;
+  assert.equal(raw.transfer?.resultLatex, 'v');
+  assert.ok(raw.latex.includes('Rhino'));
+  assert.notEqual(raw.latex, collision);
+  assert.deepEqual(saved.kpis[0].sources[1], point);
+  assert.deepEqual(saved.kpis[0].description, kpi.description);
+  assert.deepEqual(repairConfig(saved).config, saved);
+});
+
+test('both scenario citations keep their previous conflated symbols when migrated, including after a reload', () => {
+  const { config, kpi, value } = fixture();
+  value.category = 'Scenario Upstream';
+  kpi.scenarioType = 'Inter-Scenario';
+  kpi.scenarioNames = ['Base', 'Build'];
+  kpi.sources = ([0, 1] as const).map(slot => ({
+    ...citation(value, { targetNetwork: 'TMC', operator: 'L2L_MAX' }), id: 'v-' + slot,
+    scenarioSlot: slot, scenarioBaseLatex: 'v', latex: scenarioLatex('v', kpi.scenarioNames[slot])
+  }));
+  const equation = kpi.sources.map(source => source.latex).join(' - ');
+  kpi.description.formulas = [{ name: 'Change', items: [{ tag: '', formula: 'd = ' + equation, leftExpression: 'd', rightExpression: equation, generalExplanation: '', terms: [] }] }];
+  const migrated = repairConfig({ ...config, schemaVersion: 61 }).config;
+  for (const source of migrated.kpis[0].sources as KpiDataFieldSource[]) {
+    const scenario = kpi.scenarioNames[source.scenarioSlot!];
+    assert.equal(source.transfer?.resultLatex, scenarioLatex('v', scenario));
+    assert.equal(source.latex, scenarioLatex(source.scenarioBaseLatex!, scenario));
+    assert.ok(source.latex.includes('Rhino'));
+  }
+  assert.deepEqual(migrated.kpis[0].description, kpi.description);
+  assert.deepEqual(repairConfig(JSON.parse(JSON.stringify(migrated))).config.kpis[0], migrated.kpis[0]);
+});
+
+test('independent source/result symbols and optional post expressions survive repair and export', () => {
+  const { config, kpi, value } = fixture();
+  kpi.sources = [citation(value, { targetNetwork: 'TDM', operator: 'L2L_MAX', resultLatex: 'targetValue' })];
+  kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_SUM', resultLatex: 'displayValue', postExpression: ' displayValue / 60 ' };
+  kpi.spatialScales.region = { ...kpi.spatialScales.region, applicable: true, areaTransfer: { operator: 'L2A_MAX', resultLatex: 'zoneValue', postExpression: '100 * zoneValue' } };
   const reload = repairConfig(JSON.parse(JSON.stringify(prepareForExport(config)))).config;
-  const saved = reload.kpis[0];
-  assert.deepEqual(displayTransferCall(reload, saved)?.arguments, ['OSM', 'TMC', { type: 'kpiResult', kpiId: kpi.id }, multi.displayTransfer.weight]);
-  assert.deepEqual(areaTransferCall(reload, saved, 'region')?.arguments, ['region', 'Rhino', { type: 'kpiResult', kpiId: kpi.id }, settings.areaTransfer.weight]);
-  const changed = { ...saved, linkNetworks: undefined, linkNetwork: 'Rhino' as const };
-  assert.equal(resultTransferNetwork(changed, changed.displayTransfer), undefined);
-  const fixed = reconcileLinkTransfers({ ...reload, kpis: [changed] }).kpis[0];
-  assert.deepEqual(fixed.displayTransfer, { targetNetwork: 'OSM' });
-  assert.deepEqual(fixed.spatialScales.region.areaTransfer, settings.areaTransfer);
+  assert.deepEqual(reload.kpis[0].displayTransfer, kpi.displayTransfer);
+  assert.deepEqual(reload.kpis[0].spatialScales.region, kpi.spatialScales.region);
+  assert.deepEqual(reload.kpis[0].sources, kpi.sources);
+  const fixed = repairConfig({ ...config, kpis: [{ ...kpi, status: 'missing' }] }).config.kpis[0];
+  assert.deepEqual(fixed.displayTransfer, kpi.displayTransfer);
+  assert.deepEqual(fixed.spatialScales.region, kpi.spatialScales.region);
+  const metadata = { resultLatex: 'w', postExpression: 'w / 60', weight: { type: 'equation' as const, leftExpression: 'w' } };
+  assert.deepEqual(mapTransferExpressions(metadata, value => value.replace('w', 'v')), {
+    resultLatex: 'v', postExpression: 'v / 60', weight: { type: 'equation', leftExpression: 'v' }
+  });
+  const changed = withBasicLinkNetwork(kpi, 'TMC');
+  assert.deepEqual(changed.displayTransfer, { targetNetwork: 'OSM', resultLatex: 'displayValue', postExpression: ' displayValue / 60 ' });
+  assert.deepEqual(changed.spatialScales.region.areaTransfer, { resultLatex: 'zoneValue', postExpression: '100 * zoneValue' });
+  assert.equal(withBasicLinkNetwork(changed, 'OSM').displayTransfer, undefined);
+  assert.equal(resultTransferNetwork(changed), 'TMC');
 });
 
 test('each eligible area scale binds its own stable target and calculated link value on all four networks', () => {

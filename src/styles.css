@@ -2574,60 +2574,22 @@ h1 {
   cursor: pointer;
 }
 
-.spatial-scale-card-heading:has(.basic-link-networks) {
+.spatial-scale-card-heading:has(.basic-link-network) {
   display: flex;
   flex-wrap: wrap;
 }
 
-.spatial-scale-card-heading:has(.basic-link-networks) > strong {
+.spatial-scale-card-heading:has(.basic-link-network) > strong {
   flex: 1;
 }
 
-.basic-link-networks {
-  display: flex;
+.basic-link-network {
+  display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
+  gap: 5px;
   color: #425c68;
   font-size: 11px;
 }
-
-.basic-link-networks legend {
-  float: left;
-  margin-right: 3px;
-  padding: 0;
-  font-weight: 600;
-}
-
-.basic-link-networks label {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 5px;
-  border: 1px solid #c6d3d9;
-  border-radius: 4px;
-  background: white;
-  cursor: pointer;
-}
-
-.basic-link-networks label:has(:checked) {
-  border-color: #95b4a7;
-  background: #e3ece8;
-  color: #335f50;
-}
-
-.basic-link-networks input {
-  width: 12px;
-  height: 12px;
-  margin: 0;
-  accent-color: #456f60;
-}
-
-.basic-link-network-prompt { color: #815420; }
 
 .formula-items-heading small {
   color: #53636d;
@@ -7039,6 +7001,7 @@ h1 {
 
 .scale-operator-summary {
   display: inline-flex;
+  flex-wrap: wrap;
   gap: 3px;
   align-items: center;
   color: #315f70;

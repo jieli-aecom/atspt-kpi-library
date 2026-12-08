@@ -34,6 +34,7 @@ import {
   BookOpen,
   Check,
   ChevronDown,
+  ChevronRight,
   ChevronsUp,
   CircleHelp,
   CircleCheck,
@@ -89,10 +90,11 @@ import type { SupportTarget } from './kpiSupport';
 import { canMoveTableField, moveTableField, separatedTransferWeightCount } from './tableFieldMove';
 import { AreaTransferEditor, DisplayTransferEditor, SourceTransferEditor } from './LinkTransferEditors';
 import { FloatingOptionList } from './FloatingOptionList';
+import { citationFormulaOptions, kpiSymbolReplacer, sourceTransferSymbols, updateSourceTransfer } from './sourceTransferSymbols';
 import { effectiveKpiSources, transferWeightFields } from './kpiSourceDependencies';
 import {
-  areaTransferIssue, basicLinkNetworks, displayTransferCall, mapEquationWeight, reconcileLinkTransfers,
-  resultTransferNetwork, sourceSpatialLabel, sourceTransferIssue, supportsAreaTransfer, withBasicLinkNetworks
+  areaTransferIssue, displayTransferCall, mapEquationWeight, mapTransferExpressions, reconcileLinkTransfers,
+  sourceSpatialLabel, sourceTransferIssue, supportsAreaTransfer, withBasicLinkNetwork
 } from './linkTransfers';
 import { linkConfigurationIssue } from './linkConfigurationIssue';
 import {
@@ -148,6 +150,7 @@ import {
   linkNetworks,
   type LinkNetwork,
   type LinkTransfer,
+  type AreaTransfer,
   spatialScaleDefinitionKeys,
   type SpatialScaleDefinitionKey,
   type SpatialScaleKey
@@ -1161,7 +1164,6 @@ const duplicateKpiMetric = (kpi: KpiMetric, focusAssignment?: UseCaseAssignment)
   return {
     displayNumber: null,
     linkNetwork: kpi.linkNetwork,
-    ...(kpi.linkNetworks ? { linkNetworks: [...kpi.linkNetworks] } : {}),
     displayTransfer: kpi.displayTransfer,
     status: kpi.status,
     unit: kpi.unit,
@@ -2231,6 +2233,10 @@ const spatialScaleFormulaItem = (config: KpiPoolConfig, scale: SpatialScaleKey, 
   terms: []
 });
 
+const transferExpressionItem = (expression: string): KpiFormulaItem => ({
+  tag: 'Transfer result', formula: expression, rightExpression: expression, leftExpression: '', generalExplanation: '', terms: []
+});
+
 function SpatialScaleBadges({
   config,
   kpi,
@@ -2246,8 +2252,12 @@ function SpatialScaleBadges({
     return !value.isBasicUnit && (value.areaTransfer || value.formula.trim());
   });
   const badgeScales = applicableScales.filter(scale => !summaryScales.includes(scale));
-  const networks = basicLinkNetworks(kpi);
   const displayCall = displayTransferCall(config, kpi);
+  const previewResult = (transfer?: AreaTransfer) => {
+    const expression = transfer?.postExpression?.trim() || transfer?.resultLatex?.trim();
+    return expression ? <InteractiveFormulaPreview config={config} kpi={kpi} inline item={transferExpressionItem(expression)}
+      transferResult={transfer?.resultLatex?.trim()} onSemanticTarget={onSemanticTarget} /> : null;
+  };
 
   if (applicableScales.length === 0) {
     return <span className="muted-dash">No applicable scales</span>;
@@ -2260,14 +2270,15 @@ function SpatialScaleBadges({
           {badgeScales.map((scale) => {
             const value = kpi.spatialScales[scale];
             const name = config.spatialScaleDefinitions[scale].name;
-            if (scale === 'link' && value.isBasicUnit && networks.length) return networks.map(network => {
-              const label = `${network} ${name}`;
-              return network === displayCall?.arguments[1]
-                ? <span className="scale-display-path" key={network} title={displayCall.operator}>
+            if (scale === 'link' && value.isBasicUnit && kpi.linkNetwork) {
+              const label = `${kpi.linkNetwork} ${name}`;
+              return displayCall
+                ? <div className="scale-display-path" key={scale} title={displayCall.operator}>
                     <span className="scale-badge is-on is-basic">{label}</span>{' '}<span>to OSM {name}</span>
-                  </span>
-                : <span className="scale-badge is-on is-basic" key={network}>{label}</span>;
-            });
+                    {previewResult(kpi.displayTransfer)}
+                  </div>
+                : <span className="scale-badge is-on is-basic" key={scale}>{label}</span>;
+            }
             return <span className={`scale-badge is-on ${value.isBasicUnit ? 'is-basic' : ''}`} key={scale}
               title={value.aggregationMethod || 'No aggregation formula'}>{name}</span>;
           })}
@@ -2276,7 +2287,7 @@ function SpatialScaleBadges({
       {summaryScales.map((scale) => {
         const value = kpi.spatialScales[scale];
         const issue = value.areaTransfer && areaTransferIssue(config, kpi, scale);
-        const source = value.areaTransfer && resultTransferNetwork(kpi, value.areaTransfer);
+        const source = value.areaTransfer && kpi.linkNetwork;
         const transferTitle = source ? `From ${source} ${config.spatialScaleDefinitions.link.name}` : issue;
         return (
           <div className="scale-aggregation-summary is-on" key={scale}>
@@ -2287,9 +2298,10 @@ function SpatialScaleBadges({
               {config.spatialScaleDefinitions[scale].name}
             </span>
             {value.areaTransfer
-              ? <span className="scale-operator-summary" title={issue ?? transferTitle}>
+              ? <div className="scale-operator-summary" title={issue ?? transferTitle}>
                   {issue ? <AlertTriangle size={11} aria-label={issue} /> : null}{value.areaTransfer.operator ?? 'Choose L2A operator'}
-                </span>
+                  {!issue && previewResult(value.areaTransfer)}
+                </div>
               : <InteractiveFormulaPreview config={config} kpi={kpi} item={spatialScaleFormulaItem(config, scale, value)} onSemanticTarget={onSemanticTarget} />}
           </div>
         );
@@ -3596,7 +3608,9 @@ const sourceItemTooltip = (config: KpiPoolConfig, item: KpiSourceItem) => {
   if (item.type !== 'dataField') return [label, ...dimensionDetails].join('\n');
   const source = config.dataSources.find((entry) => entry.id === item.dataSourceId);
   const field = source?.fields.find((entry) => entry.id === item.fieldId);
+  const symbols = sourceTransferSymbols(config, item);
   const details = [
+    ...(symbols ? [`Original · ${symbols.original.network} Link · ${symbols.original.latex}`, `Conflated · ${symbols.conflated.network} Link · ${symbols.conflated.latex}`] : []),
     sourceFieldDomainSummary(fieldDomain),
     field ? `Type: ${dataSourceFieldTypeLabels[field.dataType]}` : '',
     field?.meaning.trim(),
@@ -6866,8 +6880,9 @@ const replaceKpiSourceLatex = (
   const nextToken = previousLookupParenthesis > 0
     ? (nextLookupParenthesis > 0 ? nextLatex.slice(0, nextLookupParenthesis).trimEnd() : nextLatex.trim())
     : nextLatex;
-  const replaceExpression = (expression: string) =>
-    replaceLatexOccurrences(expression, previousToken, nextToken, previousLookupParenthesis > 0);
+  const replaceExpression = previousLookupParenthesis > 0
+    ? (expression: string) => replaceLatexOccurrences(expression, previousToken, nextToken, true)
+    : kpiSymbolReplacer(kpi, previousToken, nextToken);
   const description = {
     ...kpi.description,
     formulas: kpi.description.formulas.map((group) => ({
@@ -6890,13 +6905,13 @@ const replaceKpiSourceLatex = (
     const rightExpression = replaceExpression(scaleValue.rightExpression);
     return [scale, {
       ...scaleValue,
-      ...(scaleValue.areaTransfer ? { areaTransfer: mapEquationWeight(scaleValue.areaTransfer, replaceExpression) } : {}),
+      ...(scaleValue.areaTransfer ? { areaTransfer: mapTransferExpressions(scaleValue.areaTransfer, replaceExpression) } : {}),
       leftExpression: '',
       rightExpression,
       formula: rightExpression
     }];
   })) as KpiMetric['spatialScales'];
-  return { description, spatialScales, displayTransfer: mapEquationWeight(kpi.displayTransfer, replaceExpression) };
+  return { description, spatialScales, displayTransfer: mapTransferExpressions(kpi.displayTransfer, replaceExpression) };
 };
 
 function SourceFieldQuickPicker({ config, sources, fieldOwner, onToggle, tableFilter }: {
@@ -7333,6 +7348,8 @@ function KpiSourceEditor({
     const variants = selectionGroups.find((group) => sourceSelectionKey(group[0]) === sourceSelectionKey(item)) ?? [item];
     if (variants[0].id !== item.id) return null;
     const paired = variants.length > 1;
+    const notationRows = variants.flatMap(variant => citationFormulaOptions(config, variant).map(option => ({ variant, ...option })));
+    const groupedNotation = paired || notationRows.length > 1;
     const unusedVariants = variants.filter((variant) => unusedSourceIds.has(variant.id));
     const unusedScenarios = paired ? unusedVariants.map((variant) =>
       (variant.type === 'dataField' || variant.type === 'kpi') && variant.scenarioSlot !== undefined
@@ -7349,7 +7366,7 @@ function KpiSourceEditor({
     const dimensions = sourceItemDimensions(config, item);
     return (
     <div
-      className={`selected-source-row ${paired ? 'is-scenario-pair' : ''} ${item.type === 'custom' ? 'is-custom' : ''} ${selectedField ? `flag-tone-${fieldFlagTone(selectedField)}` : ''} ${item.type === 'lookup' ? 'is-lookup' : ''} ${variants.some((variant) => variant.id === transientHighlightedSourceId) ? 'is-kpi-source-highlighted' : ''}`}
+      className={`selected-source-row ${groupedNotation ? 'is-scenario-pair' : ''} ${item.type === 'custom' ? 'is-custom' : ''} ${selectedField ? `flag-tone-${fieldFlagTone(selectedField)}` : ''} ${item.type === 'lookup' ? 'is-lookup' : ''} ${variants.some((variant) => variant.id === transientHighlightedSourceId) ? 'is-kpi-source-highlighted' : ''}`}
       data-kpi-source-id={item.id}
       key={item.id}
       onClick={(event) => {
@@ -7383,20 +7400,29 @@ function KpiSourceEditor({
             })}
           </div> : null}
         </div>}
-      {paired ? <div className="selected-source-scenarios">{variants.map((variant) => <div className="selected-source-scenario" key={variant.id} data-kpi-source-id={variant.id}>
-        <span className="source-summary-dimension-badge">{(variant.type === 'dataField' || variant.type === 'kpi') && variant.scenarioSlot !== undefined ? kpi.scenarioNames[variant.scenarioSlot] : ''}</span>
-      <DebouncedInput className="latex-code-editor" value={variant.latex} title={(variant.type === 'dataField' || variant.type === 'kpi') && variant.scenarioSlot !== undefined ? 'This is the expression inserted into formulas. The scenario suffix is retained automatically.' : undefined} placeholder="LaTeX symbol" aria-label={`LaTeX for ${sourceItemLabel(config, variant)}${(variant.type === 'dataField' || variant.type === 'kpi') && variant.scenarioSlot !== undefined ? ` — ${kpi.scenarioNames[variant.scenarioSlot]}` : ''}`} onValueChange={(latex) => updateItem(variant.id, { latex })} />
-      <span className="source-latex-preview">{variant.latex.trim() ? <InlineMath math={variant.latex} errorColor="#b42318" /> : '—'}</span>
-      </div>)}</div> : <>
+      {groupedNotation ? <div className="selected-source-scenarios">{notationRows.map(({ variant, latex, role, network }) => {
+        const scenario = (variant.type === 'dataField' || variant.type === 'kpi') && variant.scenarioSlot !== undefined ? kpi.scenarioNames[variant.scenarioSlot] : undefined;
+        const notationLabel = [role && `${role} · ${network} Link`, scenario].filter(Boolean).join(' · ');
+        return <div className="selected-source-scenario" key={`${variant.id}:${role ?? ''}`} data-kpi-source-id={variant.id}>
+          <span className="source-summary-dimension-badge">{notationLabel}</span>
+          <DebouncedInput className="latex-code-editor" value={latex} placeholder="LaTeX symbol" aria-label={`${notationLabel} LaTeX for ${label}`}
+            title={scenario ? 'The scenario suffix is retained automatically.' : undefined} onValueChange={value => {
+              if (role === 'Conflated' && variant.type === 'dataField' && variant.transfer) {
+                const resultLatex = scenario ? scenarioLatex(scenarioBaseFromLatex(value, scenario), scenario) : value;
+                const sources = kpi.sources.map(entry => entry.id === variant.id ? { ...variant, transfer: { ...variant.transfer!, resultLatex } } : entry);
+                onChange(sources, replaceKpiSourceLatex(kpi, variant, latex, resultLatex));
+              } else updateItem(variant.id, { latex: value });
+            }} />
+          <span className="source-latex-preview">{latex.trim() ? <InlineMath math={latex} errorColor="#b42318" /> : '—'}</span>
+        </div>;
+      })}</div> : <>
       <DebouncedInput className="latex-code-editor" value={item.latex} title={(item.type === 'dataField' || item.type === 'kpi') && item.scenarioSlot !== undefined ? 'This is the expression inserted into formulas. The scenario suffix is retained automatically.' : undefined} placeholder="LaTeX symbol" aria-label={`LaTeX for ${sourceItemLabel(config, item)}${(item.type === 'dataField' || item.type === 'kpi') && item.scenarioSlot !== undefined ? ` — ${kpi.scenarioNames[item.scenarioSlot]}` : ''}`} onValueChange={(latex) => updateItem(item.id, { latex })} />
       <span className="source-latex-preview">{item.latex.trim() ? <InlineMath math={item.latex} errorColor="#b42318" /> : '—'}</span>
       </>}
       <button className="mini-icon-button edit-source-button" type="button" title="View or edit source" aria-label={`View or edit source ${label}`} onClick={() => editSelectedSource(item)}><Eye size={12} /></button>
       <button className="mini-icon-button danger" type="button" title="Remove source" aria-label={`Remove source ${label}`} onClick={() => onChange(kpi.sources.filter((entry) => sourceSelectionKey(entry) !== sourceSelectionKey(item)))}><Trash2 size={12} /></button>
       {!filterMode && !fieldOwner && item.type === 'dataField' ? <SourceTransferEditor config={config} source={item}
-        onChange={(transfer) => onChange(kpi.sources.map((entry) =>
-          entry.type === 'dataField' && entry.dataSourceId === item.dataSourceId && entry.fieldId === item.fieldId
-            ? { ...entry, transfer } : entry))} /> : null}
+        onChange={(transfer) => onChange(updateSourceTransfer(config, kpi, item, transfer))} /> : null}
     </div>
     );
   };
@@ -8011,7 +8037,7 @@ function FieldDetailsDialog({
   );
 }
 
-function FormulaExpressionEditor({ config, kpi, item, priorItems, onChange, rightOnly = false, spatialScale }: { config: KpiPoolConfig; kpi: KpiMetric; item: KpiFormulaItem; priorItems: KpiFormulaItem[]; onChange: (partial: Partial<KpiFormulaItem>) => void; rightOnly?: boolean; spatialScale?: SpatialScaleKey }) {
+function FormulaExpressionEditor({ config, kpi, item, priorItems, onChange, rightOnly = false, spatialScale, transferResult }: { config: KpiPoolConfig; kpi: KpiMetric; item: KpiFormulaItem; priorItems: KpiFormulaItem[]; onChange: (partial: Partial<KpiFormulaItem>) => void; rightOnly?: boolean; spatialScale?: SpatialScaleKey; transferResult?: string }) {
   const leftRef = useRef<HTMLTextAreaElement | null>(null);
   const rightRef = useRef<HTMLTextAreaElement | null>(null);
   const paletteOptionsRef = useRef<HTMLDivElement | null>(null);
@@ -8087,12 +8113,13 @@ function FormulaExpressionEditor({ config, kpi, item, priorItems, onChange, righ
     }
     requestAnimationFrame(() => { target?.focus(); target?.setSelectionRange(start + latex.length, start + latex.length); });
   };
-  const sourceFieldShortcuts = kpi.sources.filter((source) => source.type !== 'lookup' && source.type !== 'variable');
+  const sourceFieldShortcuts = kpi.sources.filter((source) => source.type !== 'lookup' && source.type !== 'variable')
+    .flatMap(source => citationFormulaOptions(config, source).map(option => ({ source, ...option })));
   const lookupShortcuts = kpi.sources.filter((source) => source.type === 'lookup');
   const variableShortcuts = kpi.sources.filter((source) => source.type === 'variable');
   const scenarioShortcuts = useMemo(() => kpi.scenarioType === 'Inter-Scenario'
     ? scenarioFormulaTokens(kpi) : [], [kpi.scenarioType, kpi.scenarioNames]);
-  const insertableResults = priorItems.filter((prior) => prior.tag.trim() && prior.leftExpression.trim());
+  const insertableResults = priorItems.filter((prior) => (spatialScale || prior.tag.trim()) && prior.leftExpression.trim());
   const lastFormulaItem = priorItems.slice().reverse().find((prior) => prior.formula.trim() || prior.leftExpression.trim());
   const basicUnitScale = spatialScaleKeys.find((scale) => kpi.spatialScales[scale].applicable && kpi.spatialScales[scale].isBasicUnit);
   const aggregationShortcut = spatialScale
@@ -8147,7 +8174,11 @@ function FormulaExpressionEditor({ config, kpi, item, priorItems, onChange, righ
     remainingOptions -= visible.length;
     return visible;
   };
-  if (spatialScale) takeOptions(lastFormulaItem ? [0, 1, 2] : [0, 1]);
+  if (spatialScale) {
+    const priorityCount = 2 + Number(Boolean(lastFormulaItem)) + Number(Boolean(transferResult));
+    totalOptions += priorityCount;
+    remainingOptions = Math.max(0, remainingOptions - priorityCount);
+  }
   const visibleSources = takeOptions(sourceFieldShortcuts);
   const visibleScenarios = takeOptions(scenarioShortcuts);
   const visibleDimensions = takeOptions(dimensionShortcuts);
@@ -8238,6 +8269,9 @@ function FormulaExpressionEditor({ config, kpi, item, priorItems, onChange, righ
           {spatialScale ? <section className="formula-shortcut-group is-priority">
             <span className="formula-shortcut-group-label">Scale formula</span>
             <div className="formula-shortcut-group-options">
+              {transferResult && <button className="formula-result-insert" type="button" title="Insert transfer result" onClick={() => insertLatex(transferResult)}>
+                <span>Transfer result</span><InlineMath math={transferResult} errorColor="#b42318" />
+              </button>}
               <button className="formula-scale-insert" type="button" title={`Sum from ${basicUnitScale ? config.spatialScaleDefinitions[basicUnitScale].name : 'an unspecified basic unit'} into ${config.spatialScaleDefinitions[spatialScale].name}`} onClick={() => insertLatex(aggregationShortcut)}>
                 <span className="formula-shortcut-kind">Sum</span>
                 <InlineMath math={aggregationShortcut} errorColor="#b42318" />
@@ -8255,10 +8289,12 @@ function FormulaExpressionEditor({ config, kpi, item, priorItems, onChange, righ
           {visibleSources.length ? <section className="formula-shortcut-group">
             <span className="formula-shortcut-group-label">Source fields</span>
             <div className="formula-shortcut-group-options">
-              {visibleSources.map((source) => {
+              {visibleSources.map(({ source, latex, role, network }) => {
                 const isCollection = source.type === 'dataField' && config.dataSources.find((dataSource) => dataSource.id === source.dataSourceId)?.fields.find((field) => field.id === source.fieldId)?.dataType === 'collection';
-                return <button className={isCollection ? 'formula-collection-insert' : 'formula-source-insert'} type="button" disabled={!source.latex.trim()} title={sourceItemLabel(config, source)} key={source.id} onClick={() => insertLatex(source.latex)}>
-                {source.latex.trim() ? <InlineMath math={source.latex} errorColor="#b42318" /> : sourceItemLabel(config, source)}
+                const label = sourceItemLabel(config, source);
+                return <button className={isCollection ? 'formula-collection-insert' : 'formula-source-insert'} type="button" disabled={!latex.trim()} title={role ? `${role} · ${network} Link · ${label}` : label} key={`${source.id}:${role ?? ''}`} onClick={() => insertLatex(latex)}>
+                {network ? <span className="formula-shortcut-kind">{network} Link</span> : null}
+                {latex.trim() ? <InlineMath math={latex} errorColor="#b42318" /> : label}
               </button>;
               })}
             </div>
@@ -8302,8 +8338,8 @@ function FormulaExpressionEditor({ config, kpi, item, priorItems, onChange, righ
           {visibleResults.length ? <section className="formula-shortcut-group">
             <span className="formula-shortcut-group-label">Previous items</span>
             <div className="formula-shortcut-group-options">
-              {visibleResults.map((prior, index) => <button className="formula-result-insert" type="button" title={`Formula result: ${prior.tag}`} key={`${prior.tag}-${index}`} onClick={() => insertLatex(prior.leftExpression)}>
-                <span>{prior.tag}</span>
+              {visibleResults.map((prior, index) => <button className="formula-result-insert" type="button" title={`Formula result: ${prior.tag || prior.leftExpression}`} key={`${prior.tag}-${index}`} onClick={() => insertLatex(prior.leftExpression)}>
+                {prior.tag && <span>{prior.tag}</span>}
                 <InlineMath math={prior.leftExpression} errorColor="#b42318" />
               </button>)}
             </div>
@@ -8572,17 +8608,22 @@ const sourceFormulaToken = (config: KpiPoolConfig, source: KpiSourceItem): Formu
   };
 };
 
+const sourceFormulaTokens = (config: KpiPoolConfig, source: KpiSourceItem): FormulaSemanticToken[] => {
+  const token = sourceFormulaToken(config, source);
+  return citationFormulaOptions(config, source).map(({ latex, role, network }) => role
+    ? { ...token, latex, label: `${role} · ${network} Link\n${token.label}` } : token);
+};
+
 const unusedKpiSourceIds = (config: KpiPoolConfig, kpi: KpiMetric): Set<string> => {
   const weights = transferWeightFields(kpi);
   const formulas = [
     ...kpi.description.formulas.flatMap((group) => group.items.map((item) => item.formula)),
-    ...Object.values(kpi.spatialScales).filter((scale) => !scale.isBasicUnit && !scale.areaTransfer).map((scale) => scale.formula)
+    ...Object.values(kpi.spatialScales).filter((scale) => !scale.isBasicUnit).map((scale) => scale.areaTransfer ? scale.areaTransfer.postExpression ?? '' : scale.formula),
+    kpi.displayTransfer?.postExpression ?? ''
   ].filter((formula) => formula.trim());
   return new Set(kpi.sources.filter((source) => {
     if (source.type === 'dataField' && weights.some((weight) => weight.dataSourceId === source.dataSourceId && weight.fieldId === source.fieldId)) return false;
-    if (!source.latex.trim()) return true;
-    const token = sourceFormulaToken(config, source);
-    return !formulas.some((formula) => formulaContainsToken(formula, token));
+    return !sourceFormulaTokens(config, source).some(token => token.latex.trim() && formulas.some(formula => formulaContainsToken(formula, token)));
   }).map((source) => source.id));
 };
 
@@ -8813,6 +8854,7 @@ function InteractiveFormulaPreview({
   kpi: currentKpi,
   item: currentItem,
   inline = false,
+  transferResult,
   highlightedFormulaIndex,
   onSemanticTarget
 }: {
@@ -8820,6 +8862,7 @@ function InteractiveFormulaPreview({
   kpi: KpiMetric;
   item: KpiFormulaItem;
   inline?: boolean;
+  transferResult?: string;
   highlightedFormulaIndex?: number;
   onSemanticTarget?: (target: FormulaSemanticTarget) => void;
 }) {
@@ -8897,7 +8940,7 @@ function InteractiveFormulaPreview({
       const referencedKpi = config.kpis.find((entry) => entry.id === source.kpiId);
       return [source.kpiId, referencedKpi?.name ?? 'Missing KPI', referencedKpi?.dimensions ?? []];
     }));
-  const sourceTokens = useMemo(() => kpi.sources.map((source) => sourceFormulaToken(config, source)), [config.dataSources, config.lookups, config.variables, config.spatialScaleDefinitions, kpi.sources, referencedKpiNames]);
+  const sourceTokens = useMemo(() => kpi.sources.flatMap((source) => sourceFormulaTokens(config, source)), [config.dataSources, config.lookups, config.variables, config.spatialScaleDefinitions, kpi.sources, referencedKpiNames]);
   const itemCatalog = formulaItemCatalog(kpi);
   const regularFormulaItems = itemCatalog.items;
   const finalFormulaItem = itemCatalog.finalItem;
@@ -8924,6 +8967,7 @@ function InteractiveFormulaPreview({
       ...customUnitTokens,
       ...priorItemTokens,
       ...scenarioFormulaTokens(kpi),
+      ...(transferResult ? [{ latex: transferResult, kind: 'result' as const, label: 'Transfer result' }] : []),
       {
         latex: item.leftExpression,
         kind: 'result' as const,
@@ -8932,7 +8976,7 @@ function InteractiveFormulaPreview({
         originFormulaIndex: currentFormulaIndex >= 0 ? currentFormulaIndex : undefined
       }
     ]),
-    [config.spatialScaleDefinitions, config.logic, kpi.scenarioNames, currentFormulaIndex, customUnitTokens, dimensionTokens, fieldDomainTokens, finalFormulaItem, item, item.formula, item.leftExpression, item.tag, priorItemTokens, sourceTokens]
+    [config.spatialScaleDefinitions, config.logic, kpi.scenarioNames, currentFormulaIndex, customUnitTokens, dimensionTokens, fieldDomainTokens, finalFormulaItem, item, item.formula, item.leftExpression, item.tag, priorItemTokens, sourceTokens, transferResult]
   );
   const renderedHtml = useMemo(
     () => renderFormulaHtml(item.formula, semantic.decorated, inline),
@@ -9224,6 +9268,54 @@ function RowPerformanceAreaSelect({
   );
 }
 
+function TransferExpressionEditor({ config, kpi, scale, transfer, priorItems, onChange, onSemanticTarget }: {
+  config: KpiPoolConfig;
+  kpi: KpiMetric;
+  scale: SpatialScaleKey;
+  transfer: AreaTransfer;
+  priorItems: KpiFormulaItem[];
+  onChange: (edits: Pick<AreaTransfer, 'resultLatex' | 'postExpression'>) => void;
+  onSemanticTarget: (target: FormulaSemanticTarget) => void;
+}) {
+  const result = transfer.resultLatex ?? '';
+  const expression = transfer.postExpression ?? '';
+  const [draftName, setDraftName] = useState(result);
+  const [editing, setEditing] = useState(false);
+  const editorId = useId();
+  useEffect(() => setDraftName(result), [result]);
+  const preview = (value: string, symbol = result) => <InteractiveFormulaPreview inline config={config} kpi={kpi}
+    item={transferExpressionItem(value)} transferResult={symbol.trim()} onSemanticTarget={onSemanticTarget} />;
+  const commitName = () => {
+    const name = draftName.trim();
+    setDraftName(name);
+    if (name === result) return;
+    const renamed = result.trim() && name && expression
+      ? kpiSymbolReplacer(kpi, result.trim(), name)(expression) : expression;
+    onChange({ resultLatex: name || undefined, postExpression: renamed || undefined });
+  };
+  return <div className="transfer-expression">
+    <div className="transfer-expression-row">
+      <label><span>Result LaTeX</span>
+        <input className="latex-code-editor" value={draftName} placeholder={`x_{${config.spatialScaleDefinitions[scale].latex}}`}
+          spellCheck={false} aria-label="Transfer result LaTeX" onChange={event => setDraftName(event.target.value)}
+          onBlur={commitName} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} />
+      </label>
+      {draftName.trim() && preview(draftName, draftName)}
+      <button type="button" className="link-transfer-action" aria-expanded={editing} aria-controls={editing ? editorId : undefined}
+        onClick={() => setEditing(!editing)}>
+        {editing ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+        {expression.trim() || editing ? 'Final expression' : 'Add final expression'}
+      </button>
+    </div>
+    {editing ? <div className="transfer-expression-body" id={editorId}>
+      <FormulaExpressionEditor config={config} kpi={kpi} rightOnly spatialScale={scale} priorItems={priorItems}
+        item={transferExpressionItem(expression)} transferResult={result.trim()}
+        onChange={({ rightExpression }) => onChange({ resultLatex: result || undefined, postExpression: rightExpression || undefined })} />
+      {expression.trim() && preview(expression)}
+    </div> : expression.trim() ? preview(expression) : null}
+  </div>;
+}
+
 function SpatialScaleMatrix({
   config,
   kpi,
@@ -9236,7 +9328,6 @@ function SpatialScaleMatrix({
   onSemanticTarget: (target: FormulaSemanticTarget) => void;
 }) {
   const normalFormulaItems = kpi.description.formulas.flatMap((group) => group.items);
-  const networks = basicLinkNetworks(kpi);
   const updateScale = (scale: SpatialScaleKey, partial: Partial<KpiMetric['spatialScales'][SpatialScaleKey]>) =>
     onChange({ spatialScales: {
       ...kpi.spatialScales,
@@ -9253,6 +9344,12 @@ function SpatialScaleMatrix({
         const scaleValue = kpi.spatialScales[scale];
         const canTransfer = supportsAreaTransfer(kpi, scale);
         const item = spatialScaleFormulaItem(config, scale, scaleValue);
+        const result = scale === 'link' ? kpi.displayTransfer : scaleValue.areaTransfer;
+        const expressionEditor = result && <TransferExpressionEditor config={config} kpi={kpi} scale={scale} transfer={result}
+          priorItems={normalFormulaItems} onSemanticTarget={onSemanticTarget} onChange={edits => {
+            if (scale === 'link' && kpi.displayTransfer) onChange({ displayTransfer: { ...kpi.displayTransfer, ...edits } });
+            else if (scaleValue.areaTransfer) updateScale(scale, { areaTransfer: { ...scaleValue.areaTransfer, ...edits } });
+          }} />;
         return (
           <section className={`spatial-scale-formula-card ${scaleValue.applicable ? 'is-applicable' : ''} ${scaleValue.applicable && !scaleValue.isBasicUnit ? 'has-formula' : ''}`} key={scale}>
             <div className="spatial-scale-card-heading">
@@ -9280,16 +9377,10 @@ function SpatialScaleMatrix({
                 <span>Basic unit</span>
               </label>
               {scale === 'link' && scaleValue.applicable && scaleValue.isBasicUnit ? (
-                <fieldset className="basic-link-networks">
-                  <legend>Basic link networks</legend>
-                  {linkNetworks.map(network => <label key={network}>
-                    <input type="checkbox" checked={networks.includes(network)} onChange={event => {
-                      const selected = event.target.checked ? [...networks, network] : networks.filter(item => item !== network);
-                      onChange(withBasicLinkNetworks(kpi, selected));
-                    }} />{network}
-                  </label>)}
-                  {!networks.length && <span className="basic-link-network-prompt">Choose at least one.</span>}
-                </fieldset>
+                <label className="basic-link-network">Network
+                  <LinkNetworkSelect label="Basic link network" value={kpi.linkNetwork}
+                    onChange={network => onChange(withBasicLinkNetwork(kpi, network))} />
+                </label>
               ) : null}
               {canTransfer ? <div className="scale-method-switch" role="group" aria-label={`${config.spatialScaleDefinitions[scale].name} calculation method`}>
                 <button type="button" aria-pressed={!scaleValue.areaTransfer}
@@ -9299,9 +9390,9 @@ function SpatialScaleMatrix({
               </div> : null}
             </div>
             {scale === 'link' && scaleValue.applicable && scaleValue.isBasicUnit ? <DisplayTransferEditor config={config} kpi={kpi}
-              onChange={(displayTransfer) => onChange({ displayTransfer, legacyOsmTransferPending: undefined })} /> : null}
+              onChange={(displayTransfer) => onChange({ displayTransfer, legacyOsmTransferPending: undefined })}>{expressionEditor}</DisplayTransferEditor> : null}
             {canTransfer && scaleValue.areaTransfer ? (
-              <AreaTransferEditor config={config} kpi={kpi} scale={scale} onChange={(areaTransfer) => updateScale(scale, { areaTransfer })} />
+              <AreaTransferEditor config={config} kpi={kpi} scale={scale} onChange={(areaTransfer) => updateScale(scale, { areaTransfer })}>{expressionEditor}</AreaTransferEditor>
             ) : scaleValue.applicable && !scaleValue.isBasicUnit ? (
               <div className="spatial-scale-formula-body">
                 <FormulaExpressionEditor
@@ -9367,7 +9458,6 @@ function ExpandedKpiEditor({
   const [formulaGroupDragOver, setFormulaGroupDragOver] = useState<{ groupIndex: number; position: DropPosition } | null>(null);
   const [collapsedFormulaGroupIndexes, setCollapsedFormulaGroupIndexes] = useState<number[]>([]);
   const [activeExpandedPanel, setActiveExpandedPanel] = useState<'formulae' | 'sources' | 'scales'>('formulae');
-  const networks = basicLinkNetworks(kpi);
   useEffect(() => {
     if (transientHighlightedSource) setActiveExpandedPanel('sources');
   }, [transientHighlightedSource?.requestId]);
@@ -9400,14 +9490,20 @@ function ExpandedKpiEditor({
       patch({ description });
       return;
     }
-    const renameOutput = (expression: string) => expression.trim() === oldLeft ? newLeft : expression;
+    const replaceOutput = kpiSymbolReplacer(kpi, oldLeft, newLeft);
+    const renameReferences = <T extends AreaTransfer | undefined,>(transfer: T): T => {
+      const updated = mapEquationWeight(transfer, expression => expression.trim() === oldLeft ? newLeft : expression);
+      if (!updated?.postExpression || updated.resultLatex?.trim() === oldLeft) return updated;
+      const postExpression = replaceOutput(updated.postExpression);
+      return postExpression === updated.postExpression ? updated : { ...updated, postExpression };
+    };
     const spatialScales = { ...kpi.spatialScales };
     for (const scale of spatialScaleKeys) {
       const value = spatialScales[scale];
-      const areaTransfer = mapEquationWeight(value.areaTransfer, renameOutput);
+      const areaTransfer = renameReferences(value.areaTransfer);
       if (areaTransfer !== value.areaTransfer) spatialScales[scale] = { ...value, areaTransfer };
     }
-    patch({ description, spatialScales, displayTransfer: mapEquationWeight(kpi.displayTransfer, renameOutput) });
+    patch({ description, spatialScales, displayTransfer: renameReferences(kpi.displayTransfer) });
   };
 
   const addFormulaGroup = (insertionIndex = kpi.description.formulas.length) => {
@@ -9609,8 +9705,8 @@ function ExpandedKpiEditor({
         >
           <div className="formula-items-heading">
             <span>Formula groups</span>
-            {kpi.spatialScales.link.isBasicUnit && networks.length > 0 ? <small>
-              Result by {networks.map(network => `${network} ${config.spatialScaleDefinitions.link.name}`).join(', ')}
+            {kpi.spatialScales.link.isBasicUnit && kpi.linkNetwork ? <small>
+              Result by {kpi.linkNetwork} {config.spatialScaleDefinitions.link.name}
             </small> : null}
           </div>
           {!hasFormula ? (

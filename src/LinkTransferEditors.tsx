@@ -1,8 +1,8 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ArrowRight, ChevronDown, ChevronRight, Search, X } from 'lucide-react';
 import { FloatingOptionList } from './FloatingOptionList';
 import { TransferOperatorPicker } from './TransferOperatorPicker';
-import { areaTransferIssue, basicLinkNetworks, displayTransferIssue, resultTransferNetwork, sourceTransferGroup, sourceTransferIssue, supportsAreaTransfer, transferOperators, type TransferGroup } from './linkTransfers';
+import { areaTransferIssue, displayTransferIssue, sourceTransferGroup, sourceTransferIssue, supportsAreaTransfer, transferOperators, type TransferGroup } from './linkTransfers';
 import { linkNetworks, type AreaTransfer, type DataSource, type KpiDataFieldSource, type KpiMetric, type KpiPoolConfig, type LinkTransfer, type ResultLinkTransfer, type SpatialScaleKey, type TransferWeight } from './types';
 import './linkTransferEditors.css';
 
@@ -186,7 +186,7 @@ export function SourceTransferEditor({ config, source, onChange }: {
   </div>;
 }
 
-function ResultTransferEditor({ config, kpi, group, target, transfer, issue, onChange }: {
+function ResultTransferEditor({ config, kpi, group, target, transfer, issue, onChange, children }: {
   config: KpiPoolConfig;
   kpi: KpiMetric;
   group: 'L2L' | 'L2A';
@@ -194,9 +194,9 @@ function ResultTransferEditor({ config, kpi, group, target, transfer, issue, onC
   transfer: AreaTransfer;
   issue?: string;
   onChange: (selection: AreaTransfer) => void;
+  children?: ReactNode;
 }) {
-  const networks = basicLinkNetworks(kpi);
-  const network = resultTransferNetwork(kpi, transfer);
+  const network = kpi.linkNetwork;
   const area = group === 'L2A';
   const title = area ? 'Link-to-area transfer' : 'OSM display transfer';
   const linkLabel = config.spatialScaleDefinitions.link.name;
@@ -206,20 +206,8 @@ function ResultTransferEditor({ config, kpi, group, target, transfer, issue, onC
       <span>Calculated KPI{network ? ` on ${network} ${linkLabel}` : ''} <ArrowRight size={12} aria-label="to" /> {target}</span>
     </div>
     <div className="link-transfer-controls">
-      {networks.length > 1 && <label className="link-transfer-field link-transfer-target">
-        <span>Source network</span>
-        <select required aria-invalid={!network} value={network ?? ''} onChange={event => {
-          const sourceNetwork = networks.find(entry => entry === event.target.value);
-          if (!sourceNetwork || sourceNetwork === network) return;
-          const operator = transferOperators.find(entry => entry.id === transfer.operator && entry.group === group);
-          onChange({ sourceNetwork, ...(operator ? { operator: operator.id } : {}) });
-        }}>
-          <option value="" disabled>Choose network…</option>
-          {networks.map(entry => <option key={entry} value={entry}>{entry} {linkLabel}</option>)}
-        </select>
-      </label>}
       {network && <OperatorControls key={network} group={group} transfer={transfer}
-        onChange={selection => onChange({ ...selection, ...(networks.length > 1 || transfer.sourceNetwork ? { sourceNetwork: network } : {}) })}
+        onChange={selection => onChange({ ...selection, resultLatex: transfer.resultLatex, postExpression: transfer.postExpression })}
         weightLabel={area ? 'Aggregation weight' : 'Display weight'}
         weightPlaceholder="Search fields or equation outputs…" weightOptions={() => [
           ...formulaOptions(kpi),
@@ -227,29 +215,31 @@ function ResultTransferEditor({ config, kpi, group, target, transfer, issue, onC
         ]} />}
     </div>
     {issue && <div className="link-transfer-issue" role="status">{issue}</div>}
+    {transfer.operator && !issue ? children : null}
   </div>;
 }
 
-export function DisplayTransferEditor({ config, kpi, onChange }: {
+export function DisplayTransferEditor({ config, kpi, onChange, children }: {
   config: KpiPoolConfig;
   kpi: KpiMetric;
   onChange: (transfer: ResultLinkTransfer | undefined) => void;
+  children?: ReactNode;
 }) {
-  const networks = basicLinkNetworks(kpi);
-  if (!kpi.spatialScales.link.applicable || !kpi.spatialScales.link.isBasicUnit || !networks.length || networks.includes('OSM')) return null;
+  if (!kpi.spatialScales.link.applicable || !kpi.spatialScales.link.isBasicUnit || !kpi.linkNetwork || kpi.linkNetwork === 'OSM') return null;
   return <ResultTransferEditor config={config} kpi={kpi} group="L2L" target={`OSM ${config.spatialScaleDefinitions.link.name}`}
     transfer={kpi.displayTransfer ?? {}} issue={displayTransferIssue(config, kpi)}
-    onChange={(selection) => onChange({ targetNetwork: 'OSM', ...selection })} />;
+    onChange={(selection) => onChange({ targetNetwork: 'OSM', ...selection })}>{children}</ResultTransferEditor>;
 }
 
-export function AreaTransferEditor({ config, kpi, scale, onChange }: {
+export function AreaTransferEditor({ config, kpi, scale, onChange, children }: {
   config: KpiPoolConfig;
   kpi: KpiMetric;
   scale: SpatialScaleKey;
   onChange: (transfer: AreaTransfer) => void;
+  children?: ReactNode;
 }) {
   const transfer = kpi.spatialScales[scale].areaTransfer;
   if (!transfer || !supportsAreaTransfer(kpi, scale)) return null;
   return <ResultTransferEditor config={config} kpi={kpi} group="L2A" target={config.spatialScaleDefinitions[scale].name}
-    transfer={transfer} issue={areaTransferIssue(config, kpi, scale)} onChange={onChange} />;
+    transfer={transfer} issue={areaTransferIssue(config, kpi, scale)} onChange={onChange}>{children}</ResultTransferEditor>;
 }
