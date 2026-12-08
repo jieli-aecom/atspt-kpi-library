@@ -14,6 +14,7 @@ import {
   CURRENT_SCHEMA_VERSION,
   linkNetworks,
   type AreaTransfer,
+  type CountCondition,
   type LinkTransfer,
   type TransferOperatorId,
   kpiStatuses,
@@ -94,7 +95,9 @@ const areaTransferSchema = operatorSelectionSchema.extend({
 });
 const linkTransferSchema = operatorSelectionSchema.extend({
   targetNetwork: z.enum(linkNetworks), groupByFieldIds: z.array(z.string().min(1)).optional(),
-  condition: z.object({ fieldId: z.string(), latex: z.string(), expression: z.string() }).optional()
+  condition: z.object({
+    fields: z.array(z.object({ fieldId: z.string(), latex: z.string() })), expression: z.string()
+  }).optional()
 });
 const resultLinkTransferSchema = areaTransferSchema.extend({ targetNetwork: z.enum(linkNetworks) });
 const spatialScaleSchema = z.object({
@@ -115,18 +118,25 @@ const repairTransferSelection = (raw: Record<string, unknown>): AreaTransfer => 
     ...(weight.success ? { weight: weight.data } : {})
   };
 };
+const repairCountCondition = (raw: unknown): CountCondition => {
+  const condition = isRecord(raw) ? raw : {};
+  // Through v65 a condition held its single field and symbol alongside the expression.
+  const fields = Array.isArray(condition.fields) ? condition.fields : [condition];
+  return {
+    fields: fields.map(entry => ({
+      fieldId: isRecord(entry) && typeof entry.fieldId === 'string' ? entry.fieldId : '',
+      latex: isRecord(entry) && typeof entry.latex === 'string' ? entry.latex : ''
+    })),
+    expression: typeof condition.expression === 'string' ? condition.expression : ''
+  };
+};
 const repairLinkTransfer = (raw: unknown): LinkTransfer | undefined => {
   if (!isRecord(raw) || !isLinkNetwork(raw.targetNetwork)) return;
-  const condition = isRecord(raw.condition) ? raw.condition : {};
   return {
     targetNetwork: raw.targetNetwork, ...repairTransferSelection(raw),
     ...(raw.operator === 'P2L_COUNTBY' && Array.isArray(raw.groupByFieldIds)
       ? { groupByFieldIds: raw.groupByFieldIds.filter((id): id is string => typeof id === 'string' && !!id) } : {}),
-    ...(isPointCountOperator(raw.operator) && raw.condition !== undefined ? { condition: {
-      fieldId: typeof condition.fieldId === 'string' ? condition.fieldId : '',
-      latex: typeof condition.latex === 'string' ? condition.latex : '',
-      expression: typeof condition.expression === 'string' ? condition.expression : ''
-    } } : {})
+    ...(isPointCountOperator(raw.operator) && raw.condition !== undefined ? { condition: repairCountCondition(raw.condition) } : {})
   };
 };
 const repairAreaTransfer = (raw: Record<string, unknown>): AreaTransfer => {
@@ -2834,6 +2844,19 @@ const migrateSourceTransferSymbols = (config: KpiPoolConfig): KpiPoolConfig => {
   return kpis.every((kpi, index) => kpi === config.kpis[index]) ? config : { ...config, kpis };
 };
 
+function migrateCountConditionFields(config: KpiPoolConfig): KpiPoolConfig {
+  const kpis = config.kpis.map(kpi => {
+    const sources = kpi.sources.map(source => {
+      if (source.type !== 'dataField' || !source.transfer || !isPointCountOperator(source.transfer.operator)) return source;
+      const condition = source.transfer.condition;
+      if (condition === undefined || Array.isArray(condition?.fields)) return source;
+      return { ...source, transfer: { ...source.transfer, condition: repairCountCondition(condition) } };
+    });
+    return sources.every((source, i) => source === kpi.sources[i]) ? kpi : { ...kpi, sources };
+  });
+  return kpis.every((kpi, i) => kpi === config.kpis[i]) ? config : { ...config, kpis };
+}
+
 export const repairConfig = (input: unknown): RepairResult => {
   const inputSchemaVersion = isRecord(input) ? Number(input.schemaVersion) : Number.NaN;
   if (Number.isFinite(inputSchemaVersion) && inputSchemaVersion > CURRENT_SCHEMA_VERSION) {
@@ -2853,8 +2876,10 @@ export const repairConfig = (input: unknown): RepairResult => {
   // Existing singleton networks remain valid. Only v58 and earlier need the TDM migration.
   const compatibleUpgrade = inputSchemaVersion >= 58 && inputSchemaVersion < CURRENT_SCHEMA_VERSION && isRecord(migratedInput);
   const candidate = compatibleUpgrade ? { ...migratedInput, schemaVersion: CURRENT_SCHEMA_VERSION } : migratedInput;
-  if (isCurrentKpiPoolConfig(candidate) && kpiPoolConfigSchema.safeParse(candidate).success && reconcileFieldSources(candidate) === candidate.dataSources) {
-    const migrated = inputSchemaVersion < LINK_NETWORK_SCHEMA_VERSION ? migrateLinkNetworks(candidate) : candidate;
+  let current = isCurrentKpiPoolConfig(candidate) ? candidate : undefined;
+  if (current && compatibleUpgrade) current = migrateCountConditionFields(current);
+  if (current && kpiPoolConfigSchema.safeParse(current).success && reconcileFieldSources(current) === current.dataSources) {
+    const migrated = inputSchemaVersion < LINK_NETWORK_SCHEMA_VERSION ? migrateLinkNetworks(current) : current;
     const kpis = migrated.kpis.map((kpi) => reconcileKpiScenarios(migrated, kpi));
     const config = kpis.every((kpi, index) => kpi === migrated.kpis[index]) ? migrated : { ...migrated, kpis };
     const warnings = compatibleUpgrade ? [`Upgraded schema version ${inputSchemaVersion} to ${CURRENT_SCHEMA_VERSION}.`] : [];

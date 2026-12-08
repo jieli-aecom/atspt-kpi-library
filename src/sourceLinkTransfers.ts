@@ -1,5 +1,5 @@
 import {
-  linkNetworks, sourceTableUnit, type DataSource, type DataSourceField, type KpiDataFieldSource, type KpiPoolConfig,
+  linkNetworks, sourceTableUnit, type CountCondition, type DataSource, type DataSourceField, type KpiDataFieldSource, type KpiPoolConfig,
   type LinkNetwork, type LinkTransfer, type TransferOperatorId, type TransferWeight
 } from './types.js';
 
@@ -74,6 +74,15 @@ export function countByDomainFields(table?: DataSource, transfer?: LinkTransfer)
   return [...new Set(transfer.groupByFieldIds)].flatMap(id => fields.get(id) ?? []);
 }
 
+export function countConditionIssue({ fields, expression }: CountCondition): string | undefined {
+  if (!fields.length || fields.some(field => !field.fieldId.trim())) return 'Choose a field from the point table for each IF condition binding.';
+  if (new Set(fields.map(field => field.fieldId)).size !== fields.length) return 'Choose distinct fields for the IF condition.';
+  const aliases = fields.map(field => field.latex.trim());
+  if (aliases.includes('')) return 'Enter a LaTeX symbol for each IF condition field.';
+  if (new Set(aliases).size !== aliases.length) return 'Use a distinct LaTeX symbol for each IF condition field.';
+  if (!expression.trim()) return 'Enter the IF condition expression.';
+}
+
 export const citationTransferIssue = (config: ScaleConfig, table: DataSource | undefined, transfer: LinkTransfer): string | undefined => {
   const group = sourceTransferGroup(config, table);
   if (!group) return 'Choose a point or link source.';
@@ -89,10 +98,10 @@ export const citationTransferIssue = (config: ScaleConfig, table: DataSource | u
     }
   }
   if (isPointCountOperator(operator.id) && transfer.condition) {
-    const { fieldId, latex, expression } = transfer.condition;
-    if (!table?.fields.some(field => field.id === fieldId)) return 'Choose a field from the point table for the IF condition.';
-    if (!latex.trim()) return 'Enter a LaTeX symbol for the IF condition field.';
-    if (!expression.trim()) return 'Enter the IF condition expression.';
+    if (transfer.condition.fields.some(binding => !table?.fields.some(field => field.id === binding.fieldId))) {
+      return 'Choose a field from the point table for each IF condition binding.';
+    }
+    return countConditionIssue(transfer.condition);
   }
 };
 

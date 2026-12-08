@@ -54,10 +54,12 @@ export const buildSystematicJsonExport = (config: KpiPoolConfig, kpis: readonly 
       Source: effectiveKpiSources(kpi).map((source) => {
         if (source.type !== 'dataField') return source;
         const group = dataSourceGroupBySourceId.get(source.dataSourceId);
+        const condition = source.transfer?.condition;
         return {
           ...source,
           ...(source.transfer ? { transfer: {
             ...source.transfer, call: sourceTransferCall(config, source), symbols: sourceTransferSymbols(config, source),
+            ...(condition?.fields.length === 1 ? { condition: { ...condition.fields[0], expression: condition.expression } } : {}),
             ...(source.transfer.operator === 'P2L_COUNTBY' ? { resultDimensions: countByResultDimensions(config, source) } : {})
           } } : {}),
           ...(group ? { dataSourceGroupId: group.id, dataSourceGroupName: group.name } : {})

@@ -41,8 +41,8 @@ export function separatedTransferFields(config: KpiPoolConfig, tableId: string, 
       const weight = transfer?.weight;
       if (weight?.type === 'dataField' && weight.dataSourceId === tableId && !staysWithCitation(weight.fieldId, source.fieldId, fieldId)) weights++;
       if (transfer?.operator === 'P2L_COUNTBY' && transfer.groupByFieldIds?.some(id => !staysWithCitation(id, source.fieldId, fieldId))) countBy++;
-      if (isPointCountOperator(transfer?.operator) && transfer?.condition?.fieldId &&
-        !staysWithCitation(transfer.condition.fieldId, source.fieldId, fieldId)) conditions++;
+      if (isPointCountOperator(transfer?.operator) && transfer?.condition?.fields.some(binding =>
+        binding.fieldId && !staysWithCitation(binding.fieldId, source.fieldId, fieldId))) conditions++;
     }
   }
   return { weights, countBy, conditions };
@@ -108,11 +108,16 @@ export const moveTableField = (
       if (retained.length !== transfer.groupByFieldIds.length) transfer = { ...transfer, groupByFieldIds: retained };
     }
     const condition = transfer.condition;
-    if (condition?.fieldId && isPointCountOperator(transfer.operator)) {
-      const separated = item.dataSourceId === source.id && !staysWithCitation(condition.fieldId, item.fieldId, field.id);
+    if (condition && isPointCountOperator(transfer.operator)) {
       // A dangling reference at the destination must not acquire the incoming field by coincidence.
-      const alreadyMissing = item.dataSourceId === target.id && condition.fieldId === field.id;
-      if (separated || alreadyMissing) transfer = { ...transfer, condition: { ...condition, fieldId: '' } };
+      const invalidated = (binding: { fieldId: string }) => binding.fieldId && (
+        (item.dataSourceId === source.id && !staysWithCitation(binding.fieldId, item.fieldId, field.id)) ||
+        (item.dataSourceId === target.id && binding.fieldId === field.id)
+      );
+      if (condition.fields.some(invalidated)) {
+        const fields = condition.fields.map(binding => invalidated(binding) ? { ...binding, fieldId: '' } : binding);
+        transfer = { ...transfer, condition: { ...condition, fields } };
+      }
     }
     const weight = transfer.weight;
     if (weight?.type === 'dataField' && (next !== item || isMoved(weight))) {

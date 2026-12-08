@@ -133,7 +133,7 @@ test('a Count By result exposes only the ordered grouping domains and highlights
   const domainTokens = getDomainTokens({ domains }, kpi);
   assert.ok(!domainTokens.some((t: any) => t.latex === 'RawOnly' || t.latex === 'Superseded'));
   assert.equal(countByFormulaNotation(config, source)?.latex, 'Events_{Link, TravelMode, Severity}');
-  const draftIf = { ...source, transfer: { ...source.transfer!, condition: { fieldId: 'value', latex: 'v', expression: '' } } };
+  const draftIf = { ...source, transfer: { ...source.transfer!, condition: { fields: [{ fieldId: 'value', latex: 'v' }], expression: '' } } };
   assert.deepEqual(countByResultDimensions(config, draftIf), countByResultDimensions(config, source));
   for (const expression of ['Events_{Link, TravelMode, Severity}', 'Events_{Link,Walk,Fatal}', 'Events_{Point,Walk,InjuryClass}',
     String.raw`Events_{Link,\text{Public Transport},Unknown}`]) {

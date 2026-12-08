@@ -26,7 +26,7 @@ export type SpatialUnit = string;
 export const isSpatialUnit = (value: unknown): value is SpatialUnit =>
   typeof value === 'string';
 
-export const CURRENT_SCHEMA_VERSION = 65 as const;
+export const CURRENT_SCHEMA_VERSION = 66 as const;
 
 export const linkNetworks = ['TDM', 'TMC', 'Rhino', 'OSM'] as const;
 export type LinkNetwork = typeof linkNetworks[number];
@@ -37,13 +37,14 @@ export type TransferOperatorId = `${'P2L' | 'L2L' | 'L2A'}_${TransferStatistic}`
 export type TransferWeight =
   | { type: 'dataField'; dataSourceId: string; fieldId: string }
   | { type: 'equation'; leftExpression: string };
-export type CountCondition = { fieldId: string; latex: string; expression: string };
-export type CountConditionArgument = {
-  type: 'if';
+export type CountConditionField = { fieldId: string; latex: string };
+export type CountCondition = { fields: CountConditionField[]; expression: string };
+export type CountConditionArgumentField = {
   field: Extract<TransferWeight, { type: 'dataField' }>;
   latex: string;
-  expression: string;
 };
+export type CountConditionArgument = { type: 'if'; expression: string } &
+  (CountConditionArgumentField | { fields: CountConditionArgumentField[] });
 
 /** The owning citation or KPI supplies the source layer and value. */
 export type LinkTransfer = {

@@ -1,15 +1,18 @@
 import {
   linkNetworks, spatialScaleKeys, type AreaTransfer, type SpatialScaleKey, type KpiDataFieldSource, type KpiMetric,
-  type CountConditionArgument, type KpiPoolConfig, type LinkNetwork, type TransferOperatorId, type TransferWeight
+  type CountConditionArgument, type CountConditionArgumentField, type KpiPoolConfig, type LinkNetwork, type TransferOperatorId, type TransferWeight
 } from './types.js';
-import { citationTransferIssue, countByDomainFields, fieldExists, isPointCountOperator, operatorById, sourceTransferGroup, type TransferGroup } from './sourceLinkTransfers.js';
+import { citationTransferIssue, countByDomainFields, countConditionIssue, fieldExists, isPointCountOperator, operatorById, sourceTransferGroup, type TransferGroup } from './sourceLinkTransfers.js';
 import { resolveTransferInput, transferInputIssue, type ResolvedTransferInput } from './transferInput.js';
 export {
   countByDomainFields, isCountByDomainField, isLinkNetwork, isPointCountOperator, isTransferOperatorId, sourceSpatialLabel, sourceTransferGroup, sourceTransferIssue, transferGroups, transferOperators,
   type TransferGroup, type TransferOperator
 } from './sourceLinkTransfers.js';
 export { defaultTransferInputLatex, resolveTransferInput, transferInputOptions, type TransferInputOption } from './transferInput.js';
-export type { CountCondition, CountConditionArgument } from './types.js';
+export type { CountCondition, CountConditionField, CountConditionArgument, CountConditionArgumentField } from './types.js';
+
+export const countConditionArgumentFields = (condition: CountConditionArgument): CountConditionArgumentField[] =>
+  'fields' in condition ? condition.fields : [{ field: condition.field, latex: condition.latex }];
 
 /** Keep transfer weights attached to named equation outputs when the author renames them. */
 export function mapEquationWeight<T extends { weight?: TransferWeight } | undefined>(
@@ -124,8 +127,11 @@ export const createTransferCall = (
   if (!operator || !targetLayerId.trim() || !sourceLayerId.trim()) return;
   if (groupCondition && (operatorId !== 'P2L_COUNTBY' || !Array.isArray(extra))) return;
   const condition = extra && !Array.isArray(extra) && extra.type === 'if' ? extra : groupCondition;
-  if (condition && (!isPointCountOperator(operatorId) || condition.field.dataSourceId !== sourceLayerId ||
-    !condition.field.fieldId.trim() || !condition.latex.trim() || !condition.expression.trim())) return;
+  if (condition) {
+    const bindings = countConditionArgumentFields(condition);
+    if (!isPointCountOperator(operatorId) || bindings.some(binding => binding.field.dataSourceId !== sourceLayerId) ||
+      countConditionIssue({ fields: bindings.map(({ field, latex }) => ({ fieldId: field.fieldId, latex })), expression: condition.expression })) return;
+  }
   const args: TransferCall['arguments'] = [targetLayerId, sourceLayerId, value];
   if (operator.requiresWeight) {
     if (!extra || Array.isArray(extra) || extra.type === 'if') return;
@@ -136,7 +142,11 @@ export const createTransferCall = (
       new Set(extra.map(field => field.fieldId)).size !== extra.length) return;
     args.push(extra);
   }
-  if (condition) args.push(condition);
+  if (condition) {
+    // Keep the original singleton IF signature for consumers of the transfer API.
+    args.push('fields' in condition && condition.fields.length === 1
+      ? { type: 'if', ...condition.fields[0], expression: condition.expression } : condition);
+  }
   return { operator: operator.id, arguments: args };
 };
 
@@ -149,7 +159,7 @@ export const sourceTransferCall = (config: KpiPoolConfig, source: KpiDataFieldSo
   const fieldArgument = (fieldId: string): FieldArgument => ({ type: 'dataField', dataSourceId: table.id, fieldId });
   const { operator, targetNetwork, condition } = source.transfer;
   const filter: CountConditionArgument | undefined = isPointCountOperator(operator) && condition
-    ? { type: 'if', field: fieldArgument(condition.fieldId), latex: condition.latex, expression: condition.expression }
+    ? { type: 'if', fields: condition.fields.map(({ fieldId, latex }) => ({ field: fieldArgument(fieldId), latex })), expression: condition.expression }
     : undefined;
   const value = fieldArgument(source.fieldId);
   if (operator === 'P2L_COUNTBY') {
@@ -299,8 +309,11 @@ export const reconcileLinkTransfers = (config: KpiPoolConfig, warnings?: string[
       if (updated.condition && !isPointCountOperator(updated.operator)) {
         updated = { ...updated };
         delete updated.condition;
-      } else if (updated.condition?.fieldId && !table?.fields.some(field => field.id === updated.condition?.fieldId)) {
-        updated = { ...updated, condition: { ...updated.condition, fieldId: '' } };
+      } else if (updated.condition) {
+        const condition = updated.condition;
+        const fields = condition.fields.map(binding => binding.fieldId && !table?.fields.some(field => field.id === binding.fieldId)
+          ? { ...binding, fieldId: '' } : binding);
+        if (fields.some((field, index) => field !== condition.fields[index])) updated = { ...updated, condition: { ...condition, fields } };
       }
       if (updated.groupByFieldIds !== undefined) {
         const ids = countByDomainFields(table, updated).map(field => field.id);

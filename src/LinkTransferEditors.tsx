@@ -1,13 +1,14 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { ArrowRight, Check, ChevronDown, ChevronRight, Search, X } from 'lucide-react';
+import { ArrowRight, Check, ChevronDown, ChevronRight, Plus, Search, X } from 'lucide-react';
 import { InlineMath } from 'react-katex';
 import { countByLabelLatex } from './countByFormula';
 import { latexReplacer } from './globalDefinitions';
+import { uniqueTransferLatex } from './sourceTransferSymbols';
 import { FloatingOptionList } from './FloatingOptionList';
 import { TransferOperatorPicker } from './TransferOperatorPicker';
 import { TransferInputPicker } from './TransferInputPicker';
 import { areaTransferIssue, countByDomainFields, displayTransferIssue, isCountByDomainField, isPointCountOperator, sourceTransferGroup, sourceTransferIssue, supportsAreaTransfer, transferOperators, type TransferGroup } from './linkTransfers';
-import { linkNetworks, type AreaTransfer, type CountCondition, type DataSource, type DataSourceField, type KpiDataFieldSource, type KpiMetric, type KpiPoolConfig, type LinkTransfer, type ResultLinkTransfer, type SpatialScaleKey, type TransferWeight } from './types';
+import { linkNetworks, type AreaTransfer, type CountCondition, type CountConditionField, type DataSource, type DataSourceField, type KpiDataFieldSource, type KpiMetric, type KpiPoolConfig, type LinkTransfer, type ResultLinkTransfer, type SpatialScaleKey, type TransferWeight } from './types';
 import './linkTransferEditors.css';
 
 type WeightOption = { weight: TransferWeight; name: string; detail: string };
@@ -158,28 +159,65 @@ function CountByFields({ config, table, transfer, onChange }: {
     }} />;
 }
 
+function replaceConditionAlias(expression: string, previous: string, next: string, reserved: Set<string>) {
+  if (!previous || reserved.has(previous)) return expression;
+  const replacements = new Map([...reserved].map(name => [name, name]));
+  replacements.set(previous, next);
+  return latexReplacer(replacements)(expression);
+}
+
 function PointCountCondition({ table, source, transfer, onChange }: {
   table: DataSource; source: KpiDataFieldSource; transfer: LinkTransfer; onChange: TransferChange;
 }) {
   const condition = transfer.condition;
-  const aliasRef = useRef<HTMLInputElement>(null);
+  const fields = condition?.fields ?? [];
+  const chosenIds = new Set(fields.map(field => field.fieldId));
+  const options = table.fields.map(field => ({ field, name: field.name || field.id, detail: table.name }));
+  const aliasRef = useRef<HTMLInputElement | null>(null);
+  const editorRef = useRef<HTMLDivElement>(null);
+  const focusRow = useRef<number>();
+  const [notice, setNotice] = useState('');
   const fieldLatex = (field?: DataSourceField) => field?.preferredLatex.trim() || (field && countByLabelLatex(field.name)) || 'x';
   const update = (next: CountCondition) => onChange({ ...transfer, condition: next });
   const toggle = (enabled: boolean) => {
+    setNotice('');
     if (enabled) {
       const field = table.fields.find(entry => entry.id === source.fieldId);
-      update({ fieldId: field?.id ?? '', latex: fieldLatex(field), expression: '' });
+      update({ fields: [{ fieldId: field?.id ?? '', latex: fieldLatex(field) }], expression: '' });
     } else {
       const { condition: removed, ...unfiltered } = transfer;
       onChange(unfiltered);
     }
   };
-  const setAlias = (latex: string) => {
-    if (!condition || latex === condition.latex) return;
-    const expression = latex && condition.latex.trim()
-      ? latexReplacer(new Map([[condition.latex.trim(), latex]]))(condition.expression) : condition.expression;
-    update({ ...condition, latex, expression });
+  const updateField = (index: number, next: CountConditionField, expression = condition!.expression) => {
+    update({ fields: fields.map((field, i) => i === index ? next : field), expression });
   };
+  const setAlias = (index: number, input: HTMLInputElement, reserved: Set<string>) => {
+    const field = fields[index];
+    const latex = input.value.trim();
+    input.value = latex;
+    if (latex === field.latex) return;
+    if (latex && reserved.has(latex)) {
+      input.value = field.latex;
+      setNotice(`The symbol ${latex} already belongs to another condition field.`);
+      return;
+    }
+    const previous = field.latex.trim();
+    const expression = replaceConditionAlias(condition!.expression, previous, latex, reserved);
+    if (!latex && expression !== condition!.expression) {
+      input.value = field.latex;
+      setNotice(`The condition uses ${previous}. Enter a new symbol or edit the condition first.`);
+      return;
+    }
+    setNotice(previous && reserved.has(previous) ? 'The previous symbol was shared. Review its uses in the condition.' : '');
+    updateField(index, { ...field, latex }, expression);
+  };
+  useEffect(() => {
+    if (focusRow.current === undefined) return;
+    const input = editorRef.current?.querySelectorAll<HTMLInputElement>('.condition-binding-row input[role="combobox"]')[focusRow.current];
+    (input ?? editorRef.current?.querySelector<HTMLButtonElement>('.condition-add-field'))?.focus({ preventScroll: true });
+    focusRow.current = undefined;
+  }, [fields.length]);
   // This source popover dismisses on pointerdown, before the browser's usual blur.
   useEffect(() => {
     const commitBeforeDismiss = (event: PointerEvent) => {
@@ -189,28 +227,53 @@ function PointCountCondition({ table, source, transfer, onChange }: {
     window.addEventListener('pointerdown', commitBeforeDismiss, true);
     return () => window.removeEventListener('pointerdown', commitBeforeDismiss, true);
   }, []);
-  const selected = condition && table.fields.find(field => field.id === condition.fieldId);
-  return <div className="point-count-condition">
+  return <div ref={editorRef} className="point-count-condition">
     <label className="point-count-condition-toggle"><input type="checkbox" checked={Boolean(condition)}
       onChange={event => toggle(event.target.checked)} />If</label>
     {condition && <div className="point-count-condition-fields">
-      <TransferFieldPicker label="Condition field" placeholder="Search this point table…"
-        options={table.fields.map(field => ({ field, name: field.name || field.id, detail: table.name }))} keyOf={option => option.field.id}
-        selectedKeys={new Set(selected ? [selected.id] : [])} selectionLabel={selected?.name || selected?.id || ''}
-        emptyMessage="No fields in this point table." onPick={({ field }) => {
-          if (field.id === condition.fieldId) return;
-          const keepAlias = condition.expression.trim() || condition.latex !== fieldLatex(selected);
-          update({ ...condition, fieldId: field.id, latex: keepAlias && condition.latex.trim() ? condition.latex : fieldLatex(field) });
-        }} />
-      <label className="link-transfer-field"><span>Field LaTeX</span>
-        <input key={condition.fieldId + ':' + condition.latex} ref={aliasRef} className="latex-code-editor"
-          spellCheck={false} defaultValue={condition.latex} aria-required="true" aria-invalid={!condition.latex.trim()}
-          onBlur={event => setAlias(event.currentTarget.value.trim())}
-          onKeyDown={event => { if (event.key === 'Enter' || event.key === 'Escape') event.currentTarget.blur(); }} />
-      </label>
+      {fields.map((binding, index) => {
+        const selected = table.fields.find(field => field.id === binding.fieldId);
+        const reserved = new Set(fields.filter((_, i) => i !== index).map(field => field.latex.trim()).filter(Boolean));
+        const inUse = replaceConditionAlias(condition.expression, binding.latex.trim(), '', reserved) !== condition.expression;
+        const removalHint = `Edit the condition to remove ${binding.latex} before removing this field.`;
+        return <div key={index + ':' + binding.fieldId} className="condition-binding-row" role="group" aria-label={`Condition field ${index + 1}`}>
+          <TransferFieldPicker label="Condition field" placeholder="Search this point table…"
+            options={options.filter(({ field }) => field.id === binding.fieldId || !chosenIds.has(field.id))} keyOf={option => option.field.id}
+            selectedKeys={new Set(selected ? [selected.id] : [])} selectionLabel={selected?.name || selected?.id || ''}
+            emptyMessage="No fields available." onPick={({ field }) => {
+              if (field.id === binding.fieldId || chosenIds.has(field.id)) return;
+              const keepAlias = binding.latex.trim() && (condition.expression.trim() || binding.latex !== fieldLatex(selected));
+              const latex = keepAlias ? binding.latex : uniqueTransferLatex(fieldLatex(field), reserved);
+              setNotice('');
+              updateField(index, { fieldId: field.id, latex });
+            }} />
+          <label className="link-transfer-field"><span>Field LaTeX</span>
+            <input key={binding.latex} className="latex-code-editor" spellCheck={false} defaultValue={binding.latex}
+              aria-required="true" aria-invalid={!binding.latex.trim() || reserved.has(binding.latex.trim())}
+              onFocus={event => { aliasRef.current = event.currentTarget; }}
+              onBlur={event => { aliasRef.current = null; setAlias(index, event.currentTarget, reserved); }}
+              onKeyDown={event => { if (event.key === 'Enter' || event.key === 'Escape') event.currentTarget.blur(); }} />
+          </label>
+          <button type="button" className="mini-icon-button condition-remove-field" aria-label={`Remove condition field ${index + 1}`}
+            aria-disabled={inUse} aria-description={inUse ? removalHint : undefined}
+            title={inUse ? removalHint : 'Remove condition field'} onClick={() => {
+              if (inUse) { setNotice(removalHint); return; }
+              focusRow.current = Math.max(0, Math.min(index, fields.length - 2));
+              setNotice('');
+              update({ ...condition, fields: fields.filter((_, i) => i !== index) });
+            }}><X size={12} /></button>
+        </div>;
+      })}
+      <button type="button" className="link-transfer-action condition-add-field" aria-label="Add condition field"
+        disabled={chosenIds.has('') || table.fields.every(field => chosenIds.has(field.id))} onClick={() => {
+          setNotice('');
+          focusRow.current = fields.length;
+          update({ ...condition, fields: [...fields, { fieldId: '', latex: '' }] });
+        }}><Plus size={12} />Add field</button>
+      {notice && <span className="link-transfer-issue" role="status">{notice}</span>}
       <label className="link-transfer-field"><span>Condition LaTeX</span>
         <input className="latex-code-editor" spellCheck={false} value={condition.expression}
-          placeholder={`${condition.latex.trim() || 'x'} > 0`} aria-required="true" aria-invalid={!condition.expression.trim()}
+          placeholder={`${fields[0]?.latex.trim() || 'x'} > 0`} aria-required="true" aria-invalid={!condition.expression.trim()}
           onChange={event => update({ ...condition, expression: event.target.value })} />
       </label>
       {condition.expression.trim() && <span className="point-count-condition-preview" role="math" aria-label={condition.expression}>

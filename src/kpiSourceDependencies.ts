@@ -30,9 +30,10 @@ export function transferFieldDependencies(kpi: SourceSelection) {
         add({ type: 'dataField', dataSourceId: source.dataSourceId, fieldId }, 'isCountByField');
       }
     }
-    const conditionField = source.transfer?.condition?.fieldId;
-    if (conditionField && isPointCountOperator(source.transfer?.operator)) {
-      add({ type: 'dataField', dataSourceId: source.dataSourceId, fieldId: conditionField }, 'isCountConditionField');
+    if (isPointCountOperator(source.transfer?.operator)) {
+      for (const { fieldId } of source.transfer?.condition?.fields ?? []) {
+        if (fieldId) add({ type: 'dataField', dataSourceId: source.dataSourceId, fieldId }, 'isCountConditionField');
+      }
     }
   }
   const display = kpi.displayTransfer;

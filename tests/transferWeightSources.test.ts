@@ -143,7 +143,7 @@ test('Excel and JSON export the IF predicate and its field binding for both poin
   config.dataSources.push({ id: 'events', name: 'Events', spatialUnit: 'Point', fieldGroups: [], fields: [
     field('event'), field('injuries'), { ...field('mode'), dataType: 'enum', options: ['Walk', 'Cycle'] }
   ] });
-  const condition = { fieldId: 'injuries', latex: 'i', expression: String.raw`i \ge 1` };
+  const condition = { fields: [{ fieldId: 'injuries', latex: 'i' }], expression: String.raw`i \ge 1` };
   const conditionArg = { type: 'if', field: weight('events', 'injuries'), latex: 'i', expression: condition.expression };
   const citation: KpiDataFieldSource = { ...weight('events', 'event'), id: 'eventCount', latex: 'n',
     transfer: { targetNetwork: 'TMC', operator: 'P2L_COUNT', condition } };
@@ -154,11 +154,24 @@ test('Excel and JSON export the IF predicate and its field binding for both poin
     citation.transfer = { targetNetwork: 'TMC', operator, condition, ...(grouped ? { groupByFieldIds: ['mode'] } : {}) };
     const source = buildSystematicJsonExport(config, [kpi]).KPIs[0].Source[0];
     assert.equal(source.type, 'dataField');
+    assert.deepEqual(source.transfer?.condition, { ...condition.fields[0], expression: condition.expression });
     assert.deepEqual(source.transfer?.call?.arguments, [
       'TMC', 'events', weight('events', 'event'), ...(grouped ? [[weight('events', 'mode')]] : []), conditionArg
     ]);
     const sheet = await conflationSheet(config, ['sourceConflations']);
     assert.equal(cellText(sheet, 'A4'), `${operator}(T=TMC, P=Events, V=Events.event${grouped ? ', G=[Events.mode]' : ''}, IF=${condition.expression} [i = Events.injuries])`);
+
+    const expression = String.raw`i \ge 1 \land m = \text{Walk}`;
+    citation.transfer.condition = { fields: [...condition.fields, { fieldId: 'mode', latex: 'm' }], expression };
+    const [count, ...dependencies] = buildSystematicJsonExport(config, [kpi]).KPIs[0].Source;
+    assert.equal(count.type, 'dataField');
+    assert.deepEqual(count.transfer?.condition, citation.transfer.condition);
+    assert.deepEqual(dependencies.flatMap(field => field.type === 'dataField' && field.isCountConditionField ? [field.fieldId] : []).sort(), ['injuries', 'mode']);
+    assert.deepEqual(count.transfer?.call?.arguments.at(-1), {
+      type: 'if', fields: [{ field: weight('events', 'injuries'), latex: 'i' }, { field: weight('events', 'mode'), latex: 'm' }], expression
+    });
+    const updatedSheet = await conflationSheet(config, ['sourceConflations']);
+    assert.equal(cellText(updatedSheet, 'A4'), `${operator}(T=TMC, P=Events, V=Events.event${grouped ? ', G=[Events.mode]' : ''}, IF=${expression} [i = Events.injuries, m = Events.mode])`);
   }
 });
 

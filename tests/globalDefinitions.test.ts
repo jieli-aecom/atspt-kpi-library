@@ -74,7 +74,8 @@ test('global renames update nested math, table units and terms, without cascadin
   config.kpis[0].displayTransfer = { targetNetwork: 'OSM', inputLatex: 'x_{Cell}' };
   config.kpis[0].sources.push({ type: 'dataField', id: 'events', dataSourceId: 'points', fieldId: 'event', latex: 'n',
     transfer: { targetNetwork: 'OSM', operator: 'P2L_COUNT',
-      condition: { fieldId: 'event-value', latex: 'v_{Cell}', expression: 'v_{Cell} > 0' } } });
+      condition: { fields: [{ fieldId: 'event-value', latex: 'v_{Cell}' }, { fieldId: 'limit', latex: 'L_{Cell}' }],
+        expression: 'v_{Cell} > L_{Cell}' } } });
   const next = await rewriteGlobalNotation(config, new Map([['Cell', '\\mathrm{Zone}'], ['\\max', '\\operatorname{greatest}']]), new Map([['Cell', 'Zone']]));
   const item = next.kpis[0].description.formulas[0].items[0];
   assert.equal(item.rightExpression, String.raw`\operatorname{greatest}(x_{\mathrm{Zone}_i}, x_{\mathrm{Zone}}, \mathrm{Zone}_{j,k})`);
@@ -86,7 +87,8 @@ test('global renames update nested math, table units and terms, without cascadin
   const counted = next.kpis[0].sources[1];
   assert.equal(counted.type, 'dataField');
   assert.deepEqual(counted.transfer?.condition, {
-    fieldId: 'event-value', latex: String.raw`v_{\mathrm{Zone}}`, expression: String.raw`v_{\mathrm{Zone}} > 0`
+    fields: [{ fieldId: 'event-value', latex: String.raw`v_{\mathrm{Zone}}` }, { fieldId: 'limit', latex: String.raw`L_{\mathrm{Zone}}` }],
+    expression: String.raw`v_{\mathrm{Zone}} > L_{\mathrm{Zone}}`
   });
   const swap = latexReplacer(new Map([['Cell', 'Link'], ['Link', 'Cell']]));
   assert.equal(swap(String.raw`Cell_i+Link+CellCount+\Cell`), String.raw`Link_i+Cell+CellCount+\Cell`);

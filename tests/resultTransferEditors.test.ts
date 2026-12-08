@@ -4,9 +4,10 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import React from 'react';
 import ts from 'typescript';
-import { createBlankConfig, createBlankKpi } from '../src/configSchema.ts';
+import { createBlankConfig, createBlankKpi, repairConfig } from '../src/configSchema.ts';
 import { countByLabelLatex } from '../src/countByFormula.ts';
 import { latexReplacer } from '../src/globalDefinitions.ts';
+import { uniqueTransferLatex } from '../src/sourceTransferSymbols.ts';
 import * as transfers from '../src/linkTransfers.ts';
 import { linkNetworks, type AreaTransfer, type KpiDataFieldSource, type ResultLinkTransfer } from '../src/types.ts';
 
@@ -18,8 +19,8 @@ const compiled = ts.transpileModule(components + '\n({AreaTransferEditor, Displa
 }).outputText;
 const editors = runInNewContext(compiled, {
   ...transfers, React, linkNetworks, ArrowRight: 'svg', TransferOperatorPicker: 'operator-picker', TransferInputPicker: 'input-picker',
-  countByLabelLatex, latexReplacer, InlineMath: 'math-preview', useRef: () => ({ current: null }), useEffect: () => {},
-  useState: () => [true, () => {}], useId: () => 'panel', ChevronDown: 'svg', X: 'svg'
+  countByLabelLatex, latexReplacer, uniqueTransferLatex, InlineMath: 'math-preview', useRef: () => ({ current: null }), useEffect: () => {},
+  useState: () => [true, () => {}], useId: () => 'panel', ChevronDown: 'svg', Plus: 'svg', X: 'svg'
 });
 
 function elements(tree: any, result: any[] = []) {
@@ -139,13 +140,17 @@ function pointFixture() {
     const condition = filter ? elements(filter.type(filter.props)) : [];
     const controls = nodes.find(node => !!node.props.weightOptions);
     const inputs = elements(controls.type(controls.props));
+    const fieldPickers = condition.filter(node => node.props.label === 'Condition field');
+    const aliases = condition.filter(node => node.props.onBlur);
     return { picker: group && group.type(group.props).props, operator: inputs.find(node => node.type === 'operator-picker'),
-      toggle: condition.find(node => node.props.type === 'checkbox'), fields: condition.find(node => node.props.label === 'Condition field'),
-      alias: condition.find(node => node.props.onBlur), predicate: condition.find(node => node.props.value !== undefined),
+      toggle: condition.find(node => node.props.type === 'checkbox'), fields: fieldPickers[0], alias: aliases[0], fieldPickers, aliases,
+      add: condition.find(node => node.props['aria-label'] === 'Add condition field'),
+      remove: condition.filter(node => node.props.className === 'mini-icon-button condition-remove-field'),
+      predicate: condition.find(node => node.props.value !== undefined),
       preview: condition.find(node => node.type === 'math-preview') };
   };
   const select = (id: string) => render().operator.props.onChange(transfers.transferOperators.find(operator => operator.id === id));
-  return { render, select, citation };
+  return { config, render, select, citation };
 }
 
 test('Count By toggles eligible fields in selection order and clears grouping when switching operators', () => {
@@ -178,17 +183,17 @@ test('Count and Count By share the optional condition and safely rename its loca
   select('P2L_COUNT');
   assert.equal(render().fields, undefined);
   setEnabled(true);
-  assert.equal(citation.transfer!.condition!.fieldId, citation.fieldId);
-  assert.equal(citation.transfer!.condition!.latex, 'w');
+  assert.equal(citation.transfer!.condition!.fields[0].fieldId, citation.fieldId);
+  assert.equal(citation.transfer!.condition!.fields[0].latex, 'w');
   assert.deepEqual(Array.from(render().fields.props.options, (option: any) => option.field.id), ['w', 'severity', 'modes']);
   pick('severity');
-  assert.equal(citation.transfer!.condition!.latex, 'Severity');
+  assert.equal(citation.transfer!.condition!.fields[0].latex, 'Severity');
   render().predicate.props.onChange({ target: { value: 'Severity > 0 + SeverityCode' } });
   render().alias.props.onBlur({ currentTarget: { value: 's' } });
   assert.equal(citation.transfer!.condition!.expression, 's > 0 + SeverityCode');
   assert.equal(render().preview.props.math, 's > 0 + SeverityCode');
   pick('modes');
-  assert.equal(citation.transfer!.condition!.latex, 's');
+  assert.equal(citation.transfer!.condition!.fields[0].latex, 's');
   const predicate = { ...citation.transfer!.condition };
   select('P2L_COUNTBY');
   render().picker.onPick(render().picker.options[0]);
@@ -200,9 +205,69 @@ test('Count and Count By share the optional condition and safely rename its loca
   assert.equal(render().picker.selectionLabel, 'Severity');
   setEnabled(true);
   select('P2L_COUNT');
-  assert.equal(citation.transfer!.condition!.fieldId, citation.fieldId);
+  assert.equal(citation.transfer!.condition!.fields[0].fieldId, citation.fieldId);
   assert.equal(citation.transfer!.groupByFieldIds, undefined);
   select('P2L_SUM');
   assert.equal(citation.transfer!.condition, undefined);
   assert.equal(render().toggle, undefined);
+});
+
+test('condition rows share one predicate and protect independent fields and overlapping symbols', () => {
+  const { render, select, citation } = pointFixture();
+  select('P2L_COUNT');
+  render().toggle.props.onChange({ target: { checked: true } });
+  const condition = () => citation.transfer!.condition!;
+  const pick = (row: number, id: string) => {
+    const picker = render().fieldPickers[row].props;
+    picker.onPick(picker.options.find((option: any) => option.field.id === id));
+  };
+  const rename = (row: number, value: string) => {
+    const input = { value };
+    render().aliases[row].props.onBlur({ currentTarget: input });
+    return input.value;
+  };
+  render().add.props.onClick();
+  assert.equal(render().add.props.disabled, true);
+  assert.deepEqual(Array.from(render().fieldPickers[1].props.options, (o: any) => o.field.id), ['severity', 'modes']);
+  pick(1, 'modes');
+  assert.notEqual(condition().fields[1].latex, 'w');
+  rename(1, 'w_{ref}');
+  render().add.props.onClick();
+  pick(2, 'severity');
+  assert.equal(render().add.props.disabled, true);
+  const expression = 'w > w_{ref} + watt';
+  render().predicate.props.onChange({ target: { value: expression } });
+  assert.equal(rename(1, 'w'), 'w_{ref}');
+  assert.equal(condition().expression, expression);
+  rename(0, 'v');
+  assert.equal(condition().expression, 'v > w_{ref} + watt');
+  assert.equal(render().remove[1].props['aria-disabled'], true);
+  render().remove[1].props.onClick();
+  assert.equal(condition().fields.length, 3);
+  assert.equal(rename(0, ''), 'v');
+  render().remove[2].props.onClick();
+  assert.equal(condition().fields.length, 2);
+  pick(0, 'severity');
+  assert.equal(condition().fields[0].latex, 'v');
+  assert.equal(condition().expression, 'v > w_{ref} + watt');
+  render().predicate.props.onChange({ target: { value: 'w_{ref} > 2' } });
+  rename(0, 'w');
+  assert.equal(render().remove[0].props['aria-disabled'], false);
+  render().remove[0].props.onClick();
+  assert.equal(condition().fields[0].fieldId, 'modes');
+  assert.equal(condition().expression, 'w_{ref} > 2');
+});
+
+test('a saved single-field condition opens as one editable row', () => {
+  const { config, citation, render } = pointFixture();
+  const saved = {
+    ...config, schemaVersion: 65, kpis: [{ ...config.kpis[0], sources: [{ ...citation, transfer: {
+      targetNetwork: 'OSM', operator: 'P2L_COUNT', condition: { fieldId: 'severity', latex: 's', expression: 's > 2' }
+    } }] }]
+  };
+  citation.transfer = (repairConfig(saved).config.kpis[0].sources[0] as KpiDataFieldSource).transfer;
+  assert.equal(render().fieldPickers.length, 1);
+  assert.equal(render().fields.props.selectionLabel, 'Severity');
+  assert.equal(render().alias.props.defaultValue, 's');
+  assert.equal(render().predicate.props.value, 's > 2');
 });

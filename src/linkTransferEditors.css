@@ -236,10 +236,34 @@
 
 .point-count-condition-fields {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(115px, 100%), 1fr));
   flex: 1 1 280px;
   min-width: 0;
-  gap: 4px 7px;
+  gap: 4px;
+}
+
+.condition-binding-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 6px;
+}
+
+.condition-binding-row + .condition-binding-row .link-transfer-field > label,
+.condition-binding-row + .condition-binding-row .link-transfer-field > span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.condition-add-field {
+  justify-self: start;
+}
+
+.condition-remove-field[aria-disabled="true"] {
+  color: #78868d;
+  cursor: help;
 }
 
 .point-count-condition-fields .latex-code-editor {

@@ -2,7 +2,7 @@ import { relationPrincipalId, visibleRelationFields } from './tableRelations.js'
 import { fieldFlagsText, fieldFlagTone } from './fieldFlags';
 import { sourceTableUnit, spatialScaleKeys } from './types.js';
 import { effectiveKpiSources } from './kpiSourceDependencies.js';
-import { areaTransferCall, displayTransferCall, sourceSpatialLabel, sourceTransferCall, type TransferCall } from './linkTransfers.js';
+import { areaTransferCall, countConditionArgumentFields, displayTransferCall, sourceSpatialLabel, sourceTransferCall, type TransferCall } from './linkTransfers.js';
 import { sourceTransferSymbols } from './sourceTransferSymbols.js';
 import { transferInputSourceName } from './transferInput.js';
 import JSZip from 'jszip';
@@ -323,7 +323,8 @@ function formatExcelTransfer(call: TransferCall, context: ExcelTransferContext, 
     if (Array.isArray(argument)) {
       args.push(`G=[${argument.map(field => fieldName(tables, field)).join(', ')}]`);
     } else if (argument.type === 'if') {
-      args.push(`IF=${argument.expression} [${argument.latex} = ${fieldName(tables, argument.field)}]`);
+      const bindings = countConditionArgumentFields(argument).map(({ field, latex }) => `${latex} = ${fieldName(tables, field)}`);
+      args.push(`IF=${argument.expression} [${bindings.join(', ')}]`);
     } else {
       args.push(`W=${argument.type === 'equation' ? `Equation (${argument.leftExpression})` : fieldName(tables, argument)}`);
     }

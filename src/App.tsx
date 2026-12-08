@@ -3634,10 +3634,13 @@ const sourceItemTooltip = (config: KpiPoolConfig, item: KpiSourceItem) => {
   const symbols = sourceTransferSymbols(config, item);
   const countBy = countByResultDimensions(config, item);
   const condition = item.transfer?.condition;
-  const conditionField = condition && source?.fields.find(entry => entry.id === condition.fieldId);
+  const conditionBindings = condition?.fields.map(binding => {
+    const field = source?.fields.find(entry => entry.id === binding.fieldId);
+    return `${binding.latex || '?'} = ${field?.name || 'Choose field'}`;
+  }).join(', ');
   const details = [
     ...(symbols ? [`Original · ${symbols.original.network} Link · ${symbols.original.latex}`, `Conflated · ${symbols.conflated.network} Link · ${symbols.conflated.latex}`] : []),
-    condition?.expression && conditionField ? `Count if ${condition.expression} (${condition.latex} = ${conditionField.name})` : '',
+    condition?.expression && conditionBindings ? `Count if ${condition.expression} (${conditionBindings})` : '',
     sourceFieldDomainSummary(fieldDomain),
     countBy ? 'Type: Count' : field ? `Type: ${dataSourceFieldTypeLabels[field.dataType]}` : '',
     field?.meaning.trim(),
@@ -6706,7 +6709,7 @@ function DataSourceHeader({
                 : <span className="data-source-field-move-empty">No other table has the same spatial unit.</span>}
             {separated.weights > 0 && <small className="data-source-field-move-note">Choose a new same-table weight for {separated.weights === 1 ? 'one source transfer' : `${separated.weights} source transfers`} after this move.</small>}
             {separated.countBy > 0 && <small className="data-source-field-move-note">This move removes grouping fields from {separated.countBy === 1 ? 'one Count By transfer' : `${separated.countBy} Count By transfers`}.</small>}
-            {separated.conditions > 0 && <small className="data-source-field-move-note">Choose a new field for {separated.conditions === 1 ? 'one count condition' : `${separated.conditions} count conditions`} after this move. The condition expressions are preserved.</small>}
+            {separated.conditions > 0 && <small className="data-source-field-move-note">Reconnect the affected fields in {separated.conditions === 1 ? 'one count condition' : `${separated.conditions} count conditions`} after this move.</small>}
             {!separated.weights && !separated.countBy && !separated.conditions && <small className="data-source-field-move-note">{citedCount
               ? `${citedCount} KPI source ${citedCount === 1 ? 'reference' : 'references'} will follow this field. LaTeX and formulas stay unchanged.`
               : 'The field will be appended to the selected table.'}</small>}

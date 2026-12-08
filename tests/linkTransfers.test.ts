@@ -4,7 +4,7 @@ import { createBlankConfig, createBlankKpi, prepareForExport, repairConfig } fro
 import { applyConfigDeletions, mergeConcurrentConfig } from '../src/configMerge.ts';
 import { linkConfigurationIssue } from '../src/linkConfigurationIssue.ts';
 import {
-  areaTransferCall, areaTransferIssue, countByDomainFields, createTransferCall, displayTransferCall, displayTransferIssue, reconcileLinkTransfers,
+  areaTransferCall, areaTransferIssue, countByDomainFields, countConditionArgumentFields, createTransferCall, displayTransferCall, displayTransferIssue, reconcileLinkTransfers,
   defaultTransferInputLatex, resolveTransferInput, resultTransferNetwork, sourceSpatialLabel, sourceTransferCall, sourceTransferIssue,
   supportsAreaTransfer, transferInputOptions, transferOperators, withBasicLinkNetwork, mapTransferExpressions
 } from '../src/linkTransfers.ts';
@@ -151,10 +151,11 @@ test('both point counts append the authored IF after required arguments and reta
     const required = ['OSM', points.id, ref('v'), ...(operator === 'P2L_COUNTBY' ? [[ref('mode')]] : [])];
     assert.deepEqual(sourceTransferCall(config, src)?.arguments, required);
     for (const fieldId of [src.fieldId, 'w']) {
-      const condition = { fieldId, latex: ' x_{t} ', expression: ' x_{t} > 10 ' };
+      const latex = ' x_{t} ';
+      const condition = { fields: [{ fieldId, latex }], expression: ' x_{t} > 10 ' };
       transfer.condition = condition;
       assert.equal(linkConfigurationIssue(config), undefined);
-      const expected = [...required, { type: 'if', field: ref(fieldId), latex: condition.latex, expression: condition.expression }];
+      const expected = [...required, { type: 'if', field: ref(fieldId), latex, expression: condition.expression }];
       assert.deepEqual(sourceTransferCall(config, src)?.arguments, expected);
       const saved = repairConfig(JSON.parse(JSON.stringify(prepareForExport(config)))).config;
       const reloaded = saved.kpis[0].sources[0] as KpiDataFieldSource;
@@ -171,25 +172,25 @@ test('enabled IF drafts block saves and stay enabled after malformed import, mis
   const src = citation(points, transfer);
   kpi.sources = [src];
   kpi.linkNetwork = 'OSM';
-  transfer.condition = { fieldId: '', latex: '', expression: '' };
+  transfer.condition = { fields: [{ fieldId: '', latex: '' }], expression: '' };
   assert.match(linkConfigurationIssue(config)!, /field.*IF/i);
   assert.equal(sourceTransferCall(config, src), undefined);
-  transfer.condition = { fieldId: 'w', latex: ' ', expression: 'x>1' };
+  transfer.condition = { fields: [{ fieldId: 'w', latex: ' ' }], expression: 'x>1' };
   assert.match(linkConfigurationIssue(config)!, /symbol.*IF/i);
-  transfer.condition = { fieldId: 'w', latex: 'x', expression: '  ' };
+  transfer.condition = { fields: [{ fieldId: 'w', latex: 'x' }], expression: '  ' };
   assert.match(linkConfigurationIssue(config)!, /IF.*expression/i);
   transfer.condition.expression = 'x>1';
   points.fields = points.fields.filter(f => f.id !== 'w');
   assert.match(linkConfigurationIssue(config)!, /field.*IF/i);
   const saved = repairConfig(JSON.parse(JSON.stringify(prepareForExport(config)))).config;
   const pending = saved.kpis[0].sources[0] as KpiDataFieldSource;
-  assert.deepEqual(pending.transfer?.condition, { fieldId: '', latex: 'x', expression: 'x>1' });
+  assert.deepEqual(pending.transfer?.condition, { fields: [{ fieldId: '', latex: 'x' }], expression: 'x>1' });
   assert.equal(sourceTransferCall(saved, pending), undefined);
   assert.match(linkConfigurationIssue(saved)!, /IF/);
   for (const rawCondition of [null, { expression: 'x>2' }]) {
     const imported = repairConfig({ ...config, kpis: [{ ...kpi, sources: [{ ...src, transfer: { ...transfer, condition: rawCondition } }] }] }).config;
     const importedSource = imported.kpis[0].sources[0] as KpiDataFieldSource;
-    assert.deepEqual(importedSource.transfer?.condition, { fieldId: '', latex: '', expression: rawCondition?.expression ?? '' });
+    assert.deepEqual(importedSource.transfer?.condition, { fields: [{ fieldId: '', latex: '' }], expression: rawCondition?.expression ?? '' });
     assert.equal(sourceTransferCall(imported, importedSource), undefined);
     assert.match(linkConfigurationIssue(imported)!, /IF/);
   }
@@ -197,7 +198,7 @@ test('enabled IF drafts block saves and stay enabled after malformed import, mis
 
 test('only point count citations retain IF conditions, and upgrading an unconditional v64 count preserves its call', () => {
   const { config, kpi } = fixture();
-  const condition = { fieldId: 'v', latex: 'n', expression: 'n>0' };
+  const condition = { fields: [{ fieldId: 'v', latex: 'n' }], expression: 'n>0' };
   kpi.sources = [citation(config.dataSources[1], { targetNetwork: 'TDM', operator: 'P2L_SUM', condition })];
   kpi.displayTransfer = Object.assign({ targetNetwork: 'OSM' as const, operator: 'L2L_AVG' as const }, { condition });
   kpi.spatialScales.region = { ...kpi.spatialScales.region, applicable: true,
@@ -212,6 +213,93 @@ test('only point count citations retain IF conditions, and upgrading an uncondit
   const upgraded = repairConfig(old).config;
   assert.deepEqual(upgraded, { ...old, schemaVersion: CURRENT_SCHEMA_VERSION });
   assert.deepEqual(sourceTransferCall(upgraded, upgraded.kpis[0].sources[0] as KpiDataFieldSource), sourceTransferCall(config, src));
+});
+
+test('both point counts bind an ordered list of IF fields to one expression and retain the singleton call format', () => {
+  const { config, kpi } = fixture();
+  const points = config.dataSources[1];
+  points.fields.push({ ...field('mode'), dataType: 'enum', options: ['Bus', 'Car'] });
+  kpi.linkNetwork = 'OSM';
+  const ref = (fieldId: string) => ({ type: 'dataField' as const, dataSourceId: points.id, fieldId });
+  const fields = [{ fieldId: 'w', latex: ' x ' }, { fieldId: 'v', latex: 'y' }];
+  const expression = ' x + y > 10 ';
+  for (const operator of ['P2L_COUNT', 'P2L_COUNTBY'] as const) {
+    const condition = { fields: [...fields], expression };
+    const transfer = { targetNetwork: 'TDM' as const, operator, condition, ...(operator === 'P2L_COUNTBY' ? { groupByFieldIds: ['mode'] } : {}) };
+    const src = citation(points, transfer);
+    kpi.sources = [src];
+    const required = ['TDM', points.id, ref('v'), ...(operator === 'P2L_COUNTBY' ? [[ref('mode')]] : [])];
+    const bound = fields.map(({ fieldId, latex }) => ({ field: ref(fieldId), latex }));
+    const multi = { type: 'if' as const, fields: bound, expression };
+    assert.equal(linkConfigurationIssue(config), undefined);
+    assert.deepEqual(sourceTransferCall(config, src)?.arguments, [...required, multi]);
+    assert.deepEqual(countConditionArgumentFields(multi), bound);
+    const saved = repairConfig(JSON.parse(JSON.stringify(prepareForExport(config)))).config;
+    const reloaded = saved.kpis[0].sources[0] as KpiDataFieldSource;
+    assert.deepEqual(reloaded.transfer?.condition, condition);
+    assert.deepEqual(sourceTransferCall(saved, reloaded)?.arguments, [...required, multi]);
+    condition.fields = [fields[1]];
+    const single = { type: 'if' as const, ...bound[1], expression };
+    assert.deepEqual(sourceTransferCall(config, src)?.arguments, [...required, single]);
+    assert.deepEqual(countConditionArgumentFields(single), [bound[1]]);
+  }
+});
+
+test('IF bindings must have unique fields and symbols, and losing one field preserves the other bindings and expression', () => {
+  const { config, kpi } = fixture();
+  const points = config.dataSources[1];
+  const first = { fieldId: 'v', latex: 'x' };
+  const second = { fieldId: 'w', latex: 'y' };
+  const expression = 'x + y > 0';
+  const transfer: LinkTransfer = { operator: 'P2L_COUNT', targetNetwork: 'TDM' };
+  const src = citation(points, transfer);
+  kpi.sources = [src];
+  kpi.linkNetwork = 'OSM';
+  for (const [fields, issue] of [
+    [[], /field/i], [[first, { ...second, fieldId: '' }], /field/i],
+    [[first, { ...second, fieldId: first.fieldId }], /distinct fields/i],
+    [[first, { ...second, latex: ' ' }], /symbol/i], [[first, { ...second, latex: ' x ' }], /distinct.*symbol/i]
+  ] as const) {
+    transfer.condition = { fields: [...fields], expression };
+    assert.match(linkConfigurationIssue(config)!, issue);
+    assert.equal(sourceTransferCall(config, src), undefined);
+    const reload = repairConfig(prepareForExport(config)).config;
+    assert.deepEqual((reload.kpis[0].sources[0] as KpiDataFieldSource).transfer?.condition, transfer.condition);
+  }
+  transfer.condition = { fields: [first, second], expression };
+  points.fields = points.fields.filter(field => field.id !== 'w');
+  const saved = reconcileLinkTransfers(config);
+  const pending = saved.kpis[0].sources[0] as KpiDataFieldSource;
+  assert.deepEqual(pending.transfer?.condition, { fields: [first, { fieldId: '', latex: 'y' }], expression });
+  assert.match(linkConfigurationIssue(saved)!, /field/i);
+  assert.equal(sourceTransferCall(saved, pending), undefined);
+});
+
+test('schema 65 upgrades singleton conditions without changing their authored symbols, expressions, or enabled state', () => {
+  const { config, kpi } = fixture();
+  const points = config.dataSources[1];
+  kpi.linkNetwork = 'OSM';
+  kpi.sources = [citation(points, { operator: 'P2L_COUNT', targetNetwork: 'TDM' })];
+  const current = prepareForExport(config);
+  const base = current.kpis[0];
+  const src = base.sources[0] as KpiDataFieldSource;
+  for (const singleton of [{ fieldId: 'w', latex: ' n ', expression: ' n>1 ' },
+    { fieldId: 'deleted', latex: 'n', expression: 'n>1' }, { fieldId: '', latex: '', expression: '' }]) {
+    const source = { ...src, transfer: { ...src.transfer, condition: singleton } };
+    for (const fastPath of [true, false]) {
+      const input = { ...current, schemaVersion: 65, kpis: [{ ...base, status: fastPath ? base.status : 'old status', sources: [source] }] };
+      const migrated = repairConfig(input).config;
+      if (fastPath) {
+        assert.equal(migrated.dataSources[0], input.dataSources[0]);
+        if (singleton.fieldId === 'w') assert.equal(migrated.dataSources, input.dataSources);
+      }
+      const saved = migrated.kpis[0].sources[0] as KpiDataFieldSource;
+      const fieldId = singleton.fieldId === 'deleted' ? '' : singleton.fieldId;
+      assert.deepEqual(saved.transfer?.condition, { fields: [{ fieldId, latex: singleton.latex }], expression: singleton.expression });
+      assert.equal(Boolean(sourceTransferCall(migrated, saved)), fieldId === 'w');
+      assert.deepEqual(repairConfig(migrated).config, migrated);
+    }
+  }
 });
 
 test('schema 59 upgrades without changing typed networks, configured OSM transfers, or saved equations', () => {
