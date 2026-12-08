@@ -35,17 +35,35 @@ const fixture = () => {
   return { config, kpi, value };
 };
 
-test('the deck catalog has all 28 endpoints and ordered layer, value, and weight parameters', () => {
+test('the catalog includes the 28 deck endpoints and point-to-link count with ordered arguments', () => {
   const common = ['SUM', 'AVG', 'MIN', 'MAX', 'CAT', 'SUMW', 'AVGW', 'CATW'];
   for (const group of ['P2L', 'L2L', 'L2A'] as const) {
     const operators = transferOperators.filter(operator => operator.group === group);
-    const expected = group === 'P2L' ? common : [...common, 'INVAVG', 'INVAVGW'];
+    const expected = group === 'P2L' ? [...common, 'COUNT'] : [...common, 'INVAVG', 'INVAVGW'];
     assert.deepEqual(operators.map(op => op.id).sort(), expected.map(stat => group + '_' + stat).sort());
     for (const op of operators) {
       assert.equal(op.requiresWeight, op.id.endsWith('W'));
       assert.deepEqual(op.parameters, [group === 'L2A' ? 'A' : 'T', group === 'P2L' ? 'P' : 'S', 'V', ...(op.requiresWeight ? ['W'] : [])]);
     }
   }
+});
+
+test('point-to-link count validates and round-trips with target, point layer, and value field', () => {
+  const { config, kpi, value } = fixture();
+  const points = config.dataSources[1];
+  const point = citation(points, { targetNetwork: 'OSM', operator: 'P2L_COUNT' });
+  kpi.sources = [point];
+  assert.equal(transferOperators.find(op => op.id === 'P2L_COUNT')?.label, 'Count');
+  assert.equal(sourceTransferIssue(config, point), undefined);
+  assert.equal(sourceTransferCall(config, citation(value, point.transfer)), undefined);
+
+  const saved = repairConfig(JSON.parse(JSON.stringify(prepareForExport(config)))).config;
+  const source = saved.kpis[0].sources[0];
+  assert.equal(source.type, 'dataField');
+  assert.deepEqual(source.transfer, point.transfer);
+  assert.deepEqual(sourceTransferCall(saved, source), {
+    operator: 'P2L_COUNT', arguments: ['OSM', points.id, { type: 'dataField', dataSourceId: points.id, fieldId: point.fieldId }]
+  });
 });
 
 test('link-to-area endpoints bind an area identifier and use the same weight rules as the network editors', () => {

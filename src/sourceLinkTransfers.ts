@@ -21,6 +21,7 @@ export type TransferOperator = {
 
 const statistics = {
   SUM: 'Sum',
+  COUNT: 'Count',
   AVG: 'Average',
   INVAVG: 'Inverse average',
   MIN: 'Minimum',
@@ -35,6 +36,7 @@ const statistics = {
 /** Parameter order follows the transfer API: target, source, value and optional weight. */
 export const transferOperators: TransferOperator[] = (Object.keys(transferGroups) as TransferGroup[]).flatMap((group) =>
   (Object.entries(statistics) as [keyof typeof statistics, string][]).flatMap(([statistic, label]) => {
+    if (statistic === 'COUNT' && group !== 'P2L') return [];
     if (group === 'P2L' && (statistic === 'INVAVG' || statistic === 'INVAVGW')) return [];
     const requiresWeight = statistic.endsWith('W');
     const parameters: Parameter[] = [group === 'L2A' ? 'A' : 'T', group === 'P2L' ? 'P' : 'S', 'V'];

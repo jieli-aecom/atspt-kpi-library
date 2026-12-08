@@ -149,7 +149,7 @@ test('optional Excel columns export named P2L and L2L arguments for each source 
   kpi.sources = [
     { ...observation, id: 'before', scenarioSlot: 0, latex: 'v_{0}' },
     { ...observation, id: 'after', scenarioSlot: 1, latex: 'v_{1}', transfer: { ...observation.transfer!, resultLatex: 'u_{1}' } },
-    { ...weight('sensors', 'volume'), id: 'volume', latex: 'n', transfer: { targetNetwork: 'Rhino', operator: 'P2L_SUM' } }
+    { ...weight('sensors', 'volume'), id: 'volume', latex: 'n', transfer: { targetNetwork: 'Rhino', operator: 'P2L_COUNT' } }
   ];
   config.kpis = [kpi];
 
@@ -165,7 +165,7 @@ test('optional Excel columns export named P2L and L2L arguments for each source 
   }
   assert.ok(lines[0].endsWith('v_{0} (TMC Link) → v_{\\mathrm{TDM}, 0} (TDM Link)'));
   assert.ok(lines[1].endsWith('v_{1} (TMC Link) → u_{1} (TDM Link)'));
-  assert.equal(lines[2], 'P2L_SUM(T=Rhino, P=Count stations, V=Count stations.volume)');
+  assert.equal(lines[2], 'P2L_COUNT(T=Rhino, P=Count stations, V=Count stations.volume)');
   const [exported] = buildSystematicJsonExport(config, [kpi]).KPIs;
   const [before, after, points] = exported.Source;
   assert.equal(before.type, 'dataField');
@@ -178,6 +178,9 @@ test('optional Excel columns export named P2L and L2L arguments for each source 
     original: { network: 'TMC', latex: 'v_{1}' }, conflated: { network: 'TDM', latex: 'u_{1}' }
   });
   assert.equal(points.transfer?.symbols, undefined);
+  assert.deepEqual(points.transfer?.call, {
+    operator: 'P2L_COUNT', arguments: ['Rhino', 'sensors', weight('sensors', 'volume')]
+  });
   assert.equal(cellText(sheet, 'C4'), 'L2L_INVAVGW(T=OSM, S=TDM, V=Calculated KPI (Network speed), W=Travel Model.travel)');
   for (const [key, label] of [['sourceConflations', 'Source Conflations'], ['displayConflation', 'Display Conflation']] as const) {
     const only = await conflationSheet(config, [key]);

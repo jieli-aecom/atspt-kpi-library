@@ -33,7 +33,7 @@ export type LinkNetwork = typeof linkNetworks[number];
 
 type TransferStatistic = 'SUM' | 'MIN' | 'MAX' | 'AVG' | 'CAT' | 'SUMW' | 'AVGW' | 'CATW';
 export type TransferOperatorId = `${'P2L' | 'L2L' | 'L2A'}_${TransferStatistic}` |
-  `${'L2L' | 'L2A'}_${'INVAVG' | 'INVAVGW'}`;
+  `${'L2L' | 'L2A'}_${'INVAVG' | 'INVAVGW'}` | 'P2L_COUNT';
 export type TransferWeight =
   | { type: 'dataField'; dataSourceId: string; fieldId: string }
   | { type: 'equation'; leftExpression: string };
