@@ -1,14 +1,19 @@
-import { countByDomainFields } from './sourceLinkTransfers.js';
-import type { DataSourceFieldDimension, KpiPoolConfig, KpiSourceItem } from './types.js';
+import { sourceTransferSymbols } from './sourceTransferSymbols.js';
+import type { DataSourceFieldDimension, KpiPoolConfig, KpiSourceItem, TransferSelection } from './types.js';
 
-/** The transfer groups records by these fields, independently of the counted field's own type. */
-export function countByResultDimensions(config: KpiPoolConfig, source: KpiSourceItem): DataSourceFieldDimension[] | undefined {
-  if (source.type !== 'dataField' || source.transfer?.operator !== 'P2L_COUNTBY') return;
+export function sourceTransferDimensions(config: KpiPoolConfig, source: KpiSourceItem): DataSourceFieldDimension[] | undefined {
+  if (source.type !== 'dataField' || !source.transfer?.by?.length) return;
   const table = config.dataSources.find(entry => entry.id === source.dataSourceId);
-  if (!table?.fields.some(field => field.id === source.fieldId)) return;
-  // The IF predicate filters rows. Even a draft predicate leaves the grouping axes intact.
-  const groups = countByDomainFields(table, source.transfer);
-  if (!groups.length || groups.length !== source.transfer.groupByFieldIds?.length) return;
+  if (!table?.fields.some(field => field.id === source.fieldId) || source.transfer.by.some(ref => ref.dataSourceId !== table.id)) return;
+  return transferResultDimensions(config, source.transfer);
+}
+
+/** Keep legacy axes available to authored formulae while the grouping is being reviewed. */
+export function transferResultDimensions(config: KpiPoolConfig, transfer: TransferSelection): DataSourceFieldDimension[] | undefined {
+  if (!transfer.by?.length) return;
+  const groups = transfer.by.flatMap(ref => config.dataSources.find(table => table.id === ref.dataSourceId)?.fields
+    .filter(field => field.id === ref.fieldId && (field.dataType === 'enum' || field.collectionItemType === 'enum')) ?? []);
+  if (groups.length !== transfer.by.length) return;
   return groups.map(field => {
     const domain = field.enumId ? config.valueEnums.find(entry => entry.id === field.enumId) : undefined;
     return { id: field.id, name: field.name.trim() || domain?.name || field.id, options: [...(domain?.options ?? field.options)],
@@ -21,21 +26,22 @@ const escapePattern = (label: string) => label.replace(/[.*+?^${}()|[\]\\]/g, '\
 const textEscapes: Record<string, string> = { '\\': '\\textbackslash{}', '^': '\\textasciicircum{}', '~': '\\textasciitilde{}' };
 
 /** Table column names and domain values are plain text, including underscores and punctuation. */
-export const countByLabelLatex = (label: string) => /[\\{}_$%&#^~,|]/.test(label)
+export const groupLabelLatex = (label: string) => /[\\{}_$%&#^~,|]/.test(label)
   ? '\\text{' + label.trim().replace(/[\\{}_$%&#^~]/g, char => textEscapes[char] ?? '\\' + char) + '}'
   : compact(label);
 
 /** Keep the authored citation and offer an indexed form without changing any existing references. */
-export function countByFormulaNotation(config: KpiPoolConfig, source: KpiSourceItem, dimensions = countByResultDimensions(config, source)) {
+export function groupedTransferNotation(config: KpiPoolConfig, source: KpiSourceItem, dimensions = sourceTransferDimensions(config, source)) {
   if (!dimensions?.length || !source.latex.trim()) return;
-  const indices = dimensions.map(dimension => countByLabelLatex(dimension.name));
+  const indices = dimensions.map(dimension => groupLabelLatex(dimension.name));
   const axes = dimensions.map(dimension => {
     const globalName = config.valueEnums.find(domain => domain.id === dimension.enumId)?.name;
     const names = [dimension.name, ...(globalName ? [globalName] : [])];
-    const values = [...names, ...dimension.options].flatMap(value => [countByLabelLatex(value), compact(value), value.trim()]).filter(Boolean);
-    return { names: names.flatMap(name => [compact(name), compact(countByLabelLatex(name))]), values: [...new Set(values)].sort((a, b) => b.length - a.length) };
+    const values = [...names, ...dimension.options].flatMap(value => [groupLabelLatex(value), compact(value), value.trim()]).filter(Boolean);
+    return { names: names.flatMap(name => [compact(name), compact(groupLabelLatex(name))]), values: [...new Set(values)].sort((a, b) => b.length - a.length) };
   });
-  const base = source.latex.trim();
+  const symbols = source.type === 'dataField' ? sourceTransferSymbols(config, source) : undefined;
+  const base = (symbols?.conflated.latex ?? source.latex).trim();
   let prefix = (base.includes('_') ? `{${base}}` : base) + '_{';
   let suffix = '}';
   let separator = '';

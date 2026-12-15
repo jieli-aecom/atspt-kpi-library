@@ -1,55 +1,35 @@
 import {
-  linkNetworks, sourceTableUnit, type CountCondition, type DataSource, type DataSourceField, type KpiDataFieldSource, type KpiPoolConfig,
-  type LinkNetwork, type LinkTransfer, type TransferOperatorId, type TransferWeight
+  linkNetworks, sourceTableUnit, type DataSource, type KpiDataFieldSource, type KpiPoolConfig,
+  type LinkNetwork, type LinkTransfer, type TransferField, type TransferFilter, type TransferOperatorId, type TransferSelection
 } from './types.js';
 
 export const transferGroups = {
-  P2L: 'Point to link',
-  L2L: 'Link to link',
-  L2A: 'Link to area'
+  P2L: 'Point to line',
+  L2L: 'Line to line',
+  L2Z: 'Line to zone'
 } as const;
 export type TransferGroup = keyof typeof transferGroups;
-type Parameter = 'T' | 'P' | 'S' | 'A' | 'V' | 'W' | 'G';
-
+const statistics = {
+  QUANTITY: 'Quantity', QUALITY: 'Quality', RATE: 'Rate', CATEGORY: 'Category',
+  MINIMUM: 'Minimum', MAXIMUM: 'Maximum', COUNT: 'Count'
+} as const;
 export type TransferOperator = {
   id: TransferOperatorId;
   group: TransferGroup;
-  label: string;
-  requiresWeight: boolean;
-  parameters: Parameter[];
-  optionalParameters?: ['IF'];
+  label: typeof statistics[keyof typeof statistics];
+  numericSource: boolean;
+  parameters: string[];
+  optionalParameters: ('weight' | 'target_weights' | 'filter' | 'by')[];
 };
 
-export const isPointCountOperator = (id?: unknown): id is 'P2L_COUNT' | 'P2L_COUNTBY' =>
-  id === 'P2L_COUNT' || id === 'P2L_COUNTBY';
-
-const statistics = {
-  SUM: 'Sum',
-  COUNT: 'Count',
-  COUNTBY: 'Count By',
-  AVG: 'Average',
-  INVAVG: 'Inverse average',
-  MIN: 'Minimum',
-  MAX: 'Maximum',
-  CAT: 'Dominant category',
-  SUMW: 'Weighted sum',
-  AVGW: 'Weighted average',
-  INVAVGW: 'Weighted inverse average',
-  CATW: 'Weighted dominant category'
-} as const;
-
-/** Count and Count By append an optional IF condition after their required arguments. */
-export const transferOperators: TransferOperator[] = (Object.keys(transferGroups) as TransferGroup[]).flatMap((group) =>
-  (Object.entries(statistics) as [keyof typeof statistics, string][]).flatMap(([statistic, label]) => {
-    if ((statistic === 'COUNT' || statistic === 'COUNTBY') && group !== 'P2L') return [];
-    if (group === 'P2L' && (statistic === 'INVAVG' || statistic === 'INVAVGW')) return [];
-    const requiresWeight = statistic.endsWith('W');
-    const parameters: Parameter[] = [group === 'L2A' ? 'A' : 'T', group === 'P2L' ? 'P' : 'S', 'V'];
-    if (requiresWeight) parameters.push('W');
-    if (statistic === 'COUNTBY') parameters.push('G');
-    const id = `${group}_${statistic}` as TransferOperatorId;
-    return [{ id, group, label, requiresWeight, parameters, ...(isPointCountOperator(id) ? { optionalParameters: ['IF'] as ['IF'] } : {}) }];
-  })
+export const transferOperators: TransferOperator[] = (Object.keys(transferGroups) as TransferGroup[]).flatMap(group =>
+  Object.entries(statistics).filter(([stat]) => group !== 'P2L' || stat !== 'RATE').map(([stat, label]): TransferOperator => ({
+    id: `${group}_${stat}` as TransferOperatorId, group, label,
+    numericSource: label !== 'Category' && label !== 'Count',
+    parameters: ['target_layer', 'source_layer', 'source'],
+    optionalParameters: label === 'Quantity' ? ['weight', 'target_weights', 'filter', 'by']
+      : label === 'Minimum' || label === 'Maximum' ? ['filter', 'by'] : ['weight', 'filter', 'by']
+  }))
 );
 export const operatorById = new Map(transferOperators.map(operator => [operator.id, operator]));
 export const isLinkNetwork = (value: unknown): value is LinkNetwork => linkNetworks.some(network => network === value);
@@ -62,56 +42,80 @@ export const sourceTransferGroup = (config: ScaleConfig, table?: DataSource): 'L
   return undefined;
 };
 
-export const fieldExists = (table: DataSource | undefined, weight: TransferWeight | undefined) =>
-  weight?.type === 'dataField' && table?.id === weight.dataSourceId && !!table?.fields.some(field => field.id === weight.fieldId);
+export const fieldKey = (ref: TransferField) => JSON.stringify([ref.dataSourceId, ref.fieldId]);
 
-export const isCountByDomainField = (field: DataSourceField): boolean =>
-  field.dataType === 'enum' || (field.dataType === 'collection' && field.collectionItemType === 'enum');
-
-export function countByDomainFields(table?: DataSource, transfer?: LinkTransfer): DataSourceField[] {
-  if (table?.spatialUnit !== 'Point' || transfer?.operator !== 'P2L_COUNTBY' || !Array.isArray(transfer.groupByFieldIds)) return [];
-  const fields = new Map(table.fields.filter(isCountByDomainField).map(field => [field.id, field]));
-  return [...new Set(transfer.groupByFieldIds)].flatMap(id => fields.get(id) ?? []);
+// Filter aliases refer to upload fields. Skip literals during validation and renaming.
+export function mapFilterIdentifiers(expression: string, replace: (identifier: string) => string) {
+  return expression.replace(/'(?:''|[^'])*'|"(?:""|[^"])*"|\b[a-z_]\w*\b/gi,
+    token => /^['"]/.test(token) ? token : replace(token));
 }
 
-export function countConditionIssue({ fields, expression }: CountCondition): string | undefined {
-  if (!fields.length || fields.some(field => !field.fieldId.trim())) return 'Choose a field from the point table for each IF condition binding.';
-  if (new Set(fields.map(field => field.fieldId)).size !== fields.length) return 'Choose distinct fields for the IF condition.';
-  const aliases = fields.map(field => field.latex.trim());
-  if (aliases.includes('')) return 'Enter a LaTeX symbol for each IF condition field.';
-  if (new Set(aliases).size !== aliases.length) return 'Use a distinct LaTeX symbol for each IF condition field.';
-  if (!expression.trim()) return 'Enter the IF condition expression.';
+export function transferFilterIssue({ fields, expression, syntax }: TransferFilter): string | undefined {
+  if (!fields.length || fields.some(({ field }) => !field.fieldId.trim() || !field.dataSourceId.trim())) return 'Choose a source field for each filter binding.';
+  if (new Set(fields.map(({ field }) => fieldKey(field))).size !== fields.length) return 'Choose distinct fields for the filter.';
+  const aliases = fields.map(field => field.alias.trim());
+  if (aliases.includes('')) return 'Enter an alias for each filter field.';
+  if (syntax === 'sql' && aliases.some(alias => !/^[a-z_]\w*$/i.test(alias))) return 'Use letters, digits and underscores for filter aliases. Start with a letter or underscore.';
+  if (new Set(aliases.map(alias => syntax === 'sql' ? alias.toLowerCase() : alias)).size !== aliases.length) return 'Use a distinct alias for each filter field.';
+  if (!expression.trim()) return 'Enter the filter expression.';
+  if (syntax === 'sql') {
+    const names = new Set(aliases.map(alias => alias.toLowerCase()));
+    let hasBinding = false;
+    mapFilterIdentifiers(expression, token => {
+      if (names.has(token.toLowerCase())) hasBinding = true;
+      return token;
+    });
+    if (!hasBinding) return 'Use a selected field alias in the filter expression.';
+  }
 }
 
-export const citationTransferIssue = (config: ScaleConfig, table: DataSource | undefined, transfer: LinkTransfer): string | undefined => {
+export function transferOptionsIssue(
+  operator: TransferOperator, transfer: TransferSelection,
+  sourceTable: (id: string) => DataSource | undefined, targetTable: (id: string) => DataSource | undefined,
+  equationExists?: (name: string) => boolean
+): string | undefined {
+  const { weight, targetWeights, by, filter } = transfer;
+  const field = (ref: TransferField) => sourceTable(ref.dataSourceId)?.fields.find(f => f.id === ref.fieldId);
+  if (weight !== undefined) {
+    if (!operator.optionalParameters.includes('weight')) return 'This operator does not take a weight.';
+    if (!weight || !(weight.type === 'equation' ? equationExists?.(weight.leftExpression) : field(weight)?.dataType === 'number')) {
+      return equationExists ? 'Choose a numeric weight from the basic link network or a KPI equation.' : 'Choose a numeric weight field from the source table.';
+    }
+  }
+  if (targetWeights !== undefined && (!operator.optionalParameters.includes('target_weights') || !targetWeights ||
+    !targetTable(targetWeights.dataSourceId)?.fields.some(f => f.id === targetWeights.fieldId && f.dataType === 'number'))) {
+    return 'Choose a numeric share weight from the target layer.';
+  }
+  if (filter) {
+    if (filter.fields.some(binding => !field(binding.field))) return 'Choose a source field for each filter binding.';
+    const issue = transferFilterIssue(filter);
+    if (issue) return issue;
+  }
+  if (by && by.length > 1) return 'This transfer has multiple grouping fields. Choose one domain field for By.';
+  if (by && (by.length !== 1 || field(by[0])?.dataType !== 'enum')) return 'Choose one domain field from the source layer for By.';
+}
+
+export const citationTransferIssue = (config: Pick<KpiPoolConfig, 'spatialScaleDefinitions' | 'dataSources'>, table: DataSource | undefined, transfer: LinkTransfer, fieldId?: string): string | undefined => {
   const group = sourceTransferGroup(config, table);
-  if (!group) return 'Choose a point or link source.';
-  if (group === 'L2L' && !table?.linkNetwork) return 'Choose a link network for the source table.';
-  if (group === 'L2L' && transfer.targetNetwork === table?.linkNetwork) return 'Choose a different target network.';
+  if (!table || !group) return 'Choose a point or link source.';
+  if (group === 'L2L' && !table.linkNetwork) return 'Choose a link network for the source table.';
+  if (group === 'L2L' && transfer.targetNetwork === table.linkNetwork) return 'Choose a different target network.';
   const operator = transfer.operator && operatorById.get(transfer.operator);
   if (!operator || operator.group !== group) return `Choose a ${group} transfer operator.`;
-  if (operator.requiresWeight && !fieldExists(table, transfer.weight)) return 'Choose a weight field from the source table.';
-  if (operator.id === 'P2L_COUNTBY') {
-    const fields = countByDomainFields(table, transfer);
-    if (!fields.length || fields.length !== transfer.groupByFieldIds?.length) {
-      return 'Choose one or more distinct value-domain fields from the point table for Count By.';
-    }
+  if (fieldId && operator.numericSource && table.fields.find(field => field.id === fieldId)?.dataType !== 'number') {
+    return `${operator.label} requires a numeric source. Choose Category or Count for this field.`;
   }
-  if (isPointCountOperator(operator.id) && transfer.condition) {
-    if (transfer.condition.fields.some(binding => !table?.fields.some(field => field.id === binding.fieldId))) {
-      return 'Choose a field from the point table for each IF condition binding.';
-    }
-    return countConditionIssue(transfer.condition);
-  }
+  return transferOptionsIssue(operator, transfer, id => id === table.id ? table : undefined,
+    id => config.dataSources.find(t => t.id === id && t.linkNetwork === transfer.targetNetwork && sourceTransferGroup(config, t) === 'L2L'));
 };
 
-export const sourceSpatialLabel = (config: ScaleConfig, table?: DataSource, transfer?: LinkTransfer): string => {
+export const sourceSpatialLabel = (config: KpiPoolConfig, table?: DataSource, transfer?: LinkTransfer, fieldId?: string): string => {
   const unit = sourceTableUnit(table);
   const label = sourceTransferGroup(config, table) === 'L2L' && table?.linkNetwork ? `${table.linkNetwork} ${unit}` : unit;
-  return transfer && !citationTransferIssue(config, table, transfer)
+  return transfer && !citationTransferIssue(config, table, transfer, fieldId)
     ? `${label} conflated to ${transfer.targetNetwork} ${config.spatialScaleDefinitions.link.name}`
     : label;
 };
 
 export const sourceTransferIssue = (config: KpiPoolConfig, source: KpiDataFieldSource): string | undefined =>
-  source.transfer && citationTransferIssue(config, config.dataSources.find(table => table.id === source.dataSourceId), source.transfer);
+  source.transfer && citationTransferIssue(config, config.dataSources.find(table => table.id === source.dataSourceId), source.transfer, source.fieldId);

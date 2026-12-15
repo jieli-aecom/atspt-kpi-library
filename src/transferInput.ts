@@ -1,5 +1,5 @@
 import { citationFormulaOptions } from './sourceTransferSymbols.js';
-import { countByFormulaNotation } from './countByFormula.js';
+import { groupedTransferNotation } from './transferGrouping.js';
 import type { KpiFormulaItem, KpiMetric, KpiPoolConfig, KpiSourceItem } from './types.js';
 
 type EquationInput = { type: 'equation'; kpiId: string; groupIndex: number; itemIndex: number; latex: string };
@@ -43,7 +43,7 @@ export function transferInputOptions(config: KpiPoolConfig, kpi: KpiMetric): Tra
     if (name === undefined) continue;
     const scenario = 'scenarioSlot' in source && source.scenarioSlot !== undefined ? kpi.scenarioNames[source.scenarioSlot] : undefined;
     const symbols = citationFormulaOptions(config, source);
-    const indexed = countByFormulaNotation(config, source)?.latex;
+    const indexed = groupedTransferNotation(config, source)?.latex;
     if (indexed && source.type === 'dataField' && !symbols.some(symbol => symbol.latex.trim() === indexed)) {
       symbols.push({ latex: indexed, role: 'Conflated', network: source.transfer?.targetNetwork });
     }

@@ -8,7 +8,7 @@ import { createBlankConfig, createBlankKpi } from '../src/configSchema.ts';
 import { genericSpatialUnits, spatialScaleDefinitionKeys, spatialScaleKeys, type KpiMetric, type KpiPoolConfig } from '../src/types.ts';
 import { scenarioFormulaTokens } from '../src/scenarios.ts';
 import { citationFormulaOptions } from '../src/sourceTransferSymbols.ts';
-import { countByFormulaNotation, countByLabelLatex } from '../src/countByFormula.ts';
+import { groupedTransferNotation, groupLabelLatex } from '../src/transferGrouping.ts';
 
 // Exercise the actual editor's rendered controls and measurement callback without
 // requiring a browser or relying on wall-clock performance assertions.
@@ -41,7 +41,7 @@ function mount({ expanded = false, focused = false, limit = 8, width = 300, scro
   let pendingCommit: (() => void) | undefined;
   const render = runInNewContext(compiled, {
     React, testExpanded: expanded, testFocused: focused, testLimit: limit, spatialScaleKeys, spatialScaleDefinitionKeys, genericSpatialUnits,
-    scenarioFormulaTokens, citationFormulaOptions, countByFormulaNotation, countByLabelLatex, textInputDebounceMs: 250,
+    scenarioFormulaTokens, citationFormulaOptions, groupedTransferNotation, groupLabelLatex, textInputDebounceMs: 250,
     formulaFieldDomains: () => [{ key: 'mode', name: 'Mode', options: ['Walk', 'Car'] }],
     formulaDimensions: () => [{ name: 'Year', options: ['2026'] }],
     latexIdentifier: (value: string) => value.replace(/\s+/g, ''),
@@ -129,9 +129,9 @@ test('the Count By shortcut inserts the link and selected domain fields in selec
     }))
   }];
   kpi.sources = [{ id: 'event-count', type: 'dataField', dataSourceId: 'events', fieldId: 'Severity', latex: 'N_{Point}',
-    transfer: { operator: 'P2L_COUNTBY', targetNetwork: 'TDM', groupByFieldIds: ['Mode', 'Severity'] } }];
+    transfer: { operator: 'P2L_COUNT', targetNetwork: 'TDM', by: ['Mode', 'Severity'].map(fieldId => ({ type: 'dataField' as const, dataSourceId: 'events', fieldId })) } }];
   const opened = mount({ expanded: true }, { config, kpi });
-  const shortcut = opened.buttons.find(button => button.props.title === 'Count by grouping fields · event-count');
+  const shortcut = opened.buttons.find(button => button.props.title === 'Group by field · event-count');
   assert.ok(shortcut);
   shortcut.props.onClick();
   opened.commit();

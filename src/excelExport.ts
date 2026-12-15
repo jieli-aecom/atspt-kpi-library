@@ -2,7 +2,7 @@ import { relationPrincipalId, visibleRelationFields } from './tableRelations.js'
 import { fieldFlagsText, fieldFlagTone } from './fieldFlags';
 import { sourceTableUnit, spatialScaleKeys } from './types.js';
 import { effectiveKpiSources } from './kpiSourceDependencies.js';
-import { areaTransferCall, countConditionArgumentFields, displayTransferCall, sourceSpatialLabel, sourceTransferCall, type TransferCall } from './linkTransfers.js';
+import { areaTransferCall, displayTransferCall, sourceSpatialLabel, sourceTransferCall, type TransferCall } from './linkTransfers.js';
 import { sourceTransferSymbols } from './sourceTransferSymbols.js';
 import { transferInputSourceName } from './transferInput.js';
 import JSZip from 'jszip';
@@ -303,7 +303,7 @@ function fieldName(tables: ReadonlyMap<string, DataSource>, ref: { dataSourceId:
   return `${table?.name || ref.dataSourceId}.${field?.name || ref.fieldId}`;
 }
 
-function formatExcelTransferValue(value: TransferCall['arguments'][2], { config, tables, kpi }: ExcelTransferContext) {
+function formatExcelTransferValue(value: TransferCall['source'], { config, tables, kpi }: ExcelTransferContext) {
   if (value.type === 'kpiResult') return `Calculated KPI (${kpi.name || kpi.id})`;
   if (value.type === 'dataField') return fieldName(tables, value);
   if (value.type === 'equation') return `Equation (${value.latex})`;
@@ -313,23 +313,18 @@ function formatExcelTransferValue(value: TransferCall['arguments'][2], { config,
 }
 
 function formatExcelTransfer(call: TransferCall, context: ExcelTransferContext, areaName?: string): string {
-  const [target, source, value, ...optionalArguments] = call.arguments;
+  const { target_layer, source_layer, transfer_type, weight, target_weights, filter, by } = call;
   const { tables } = context;
-  const sourceArg = call.operator.startsWith('P2L_') ? `P=${tables.get(source)?.name || source}` : `S=${source}`;
-  const valueName = formatExcelTransferValue(value, context);
-  const args = [areaName === undefined ? `T=${target}` : `A=${areaName}`, sourceArg, `V=${valueName}`];
-  for (const argument of optionalArguments) {
-    if (!argument) continue;
-    if (Array.isArray(argument)) {
-      args.push(`G=[${argument.map(field => fieldName(tables, field)).join(', ')}]`);
-    } else if (argument.type === 'if') {
-      const bindings = countConditionArgumentFields(argument).map(({ field, latex }) => `${latex} = ${fieldName(tables, field)}`);
-      args.push(`IF=${argument.expression} [${bindings.join(', ')}]`);
-    } else {
-      args.push(`W=${argument.type === 'equation' ? `Equation (${argument.leftExpression})` : fieldName(tables, argument)}`);
-    }
+  const layer = transfer_type === 'P2L' ? tables.get(source_layer)?.name || source_layer : source_layer;
+  const args = [`target_layer=${areaName ?? target_layer}`, `source_layer=${layer}`, `source=${formatExcelTransferValue(call.source, context)}`];
+  if (weight) args.push(`weight=${weight.type === 'equation' ? `Equation (${weight.leftExpression})` : fieldName(tables, weight)}`);
+  if (target_weights) args.push(`target_weights=${fieldName(tables, target_weights)}`);
+  if (filter) {
+    const bindings = filter.fields.map(({ field, alias }) => `${alias} = ${fieldName(tables, field)}`);
+    args.push(`filter=${filter.expression} [${bindings.join(', ')}]`);
   }
-  return `${call.operator}(${args.join(', ')})`;
+  if (by) args.push(`by=${fieldName(tables, by)}`);
+  return `${transfer_type}_${call.operator.toUpperCase()}(${args.join(', ')})`;
 }
 
 function formatExcelResultTransfer(call: TransferCall, transfer: AreaTransfer, context: ExcelTransferContext, areaName?: string) {
@@ -395,10 +390,10 @@ export const buildKpiExcelRows = (
           const group = config.dataSourceGroups.find((group) => group.itemIds.includes(source.dataSourceId));
           const field = table?.fields.find((field) => field.id === source.fieldId);
           label = [group?.name, table?.name ?? 'Missing table', field?.name ?? 'Missing field'].filter(Boolean).join(' · ');
-          if (table && (table.linkNetwork || source.transfer)) label += ` by ${sourceSpatialLabel(config, table, source.transfer)}`;
+          if (table && (table.linkNetwork || source.transfer)) label += ` by ${sourceSpatialLabel(config, table, source.transfer, source.fieldId)}`;
           if (source.isTransferWeight) label += ' (transfer weight)';
-          if (source.isCountByField) label += ' (count by)';
-          if (source.isCountConditionField) label += ' (count condition)';
+          if (source.isTransferBy) label += ' (group by)';
+          if (source.isTransferFilter) label += ' (transfer filter)';
           status = fieldStatus(field);
           break;
         }

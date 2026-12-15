@@ -8,10 +8,15 @@ import './transferOperatorPicker.css';
 type Props = {
   group: TransferGroup;
   value?: TransferOperatorId;
+  numericSource?: boolean;
   onChange: (operator: TransferOperator) => void;
 };
 
-export function TransferOperatorPicker({ group, value, onChange }: Props) {
+const descriptions: Partial<Record<TransferOperator['label'], string>> = {
+  Quantity: 'Sum', Quality: 'Arithmetic mean', Rate: 'Harmonic mean of positive values', Category: 'Mode'
+};
+
+export function TransferOperatorPicker({ group, value, numericSource = true, onChange }: Props) {
   const triggerId = useId();
   const listId = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -19,12 +24,7 @@ export function TransferOperatorPicker({ group, value, onChange }: Props) {
   const search = useRef({ text: '', time: 0 });
   const [open, setOpen] = useState(false);
   const [activeId, setActiveId] = useState<TransferOperatorId>();
-  const operators = transferOperators.filter(operator => operator.group === group);
-  const sections = [
-    { name: 'Unweighted', options: operators.filter(operator => !operator.requiresWeight) },
-    { name: 'Weighted', options: operators.filter(operator => operator.requiresWeight) }
-  ];
-  const options = sections.flatMap(section => section.options);
+  const options = transferOperators.filter(operator => operator.group === group && (numericSource || !operator.numericSource));
   const selected = options.find(operator => operator.id === value);
   const active = options.find(operator => operator.id === activeId) ?? selected ?? options[0];
   const activeIndex = options.indexOf(active);
@@ -73,7 +73,7 @@ export function TransferOperatorPicker({ group, value, onChange }: Props) {
     const current = open ? activeIndex : options.findIndex(operator => operator.id === value);
     const start = Math.max(0, current + (prefix.length === 1 ? 1 : 0));
     const ordered = options.slice(start).concat(options.slice(0, start));
-    const match = ordered.find(operator => [operator.label, operator.id, operator.id.slice(group.length + 1)]
+    const match = ordered.find(operator => [operator.label, operator.id, operator.id.slice(group.length + 1), descriptions[operator.label] ?? '']
       .some(term => term.toLowerCase().startsWith(prefix)));
     if (match) show(match);
   };
@@ -137,20 +137,19 @@ export function TransferOperatorPicker({ group, value, onChange }: Props) {
     </button>
     {open && <FloatingOptionList id={listId} anchorRef={triggerRef} listRef={listRef} role="listbox"
       aria-label={label} className="transfer-operator-list" minWidth={278} maxHeight={308}>
-      {sections.map(section => <div key={section.name} role="group" aria-label={section.name} className="transfer-operator-group">
-        <div className="transfer-operator-group-title" aria-hidden="true">{section.name}</div>
-        {section.options.map(operator => <div key={operator.id} role="option" id={`${listId}-${operator.id}`}
-          aria-selected={operator.id === value} className={`transfer-operator-option${operator.id === active.id ? ' is-active' : ''}`}
-          onPointerMove={() => setActiveId(operator.id)} onMouseDown={(event) => event.preventDefault()}
-          onClick={(event) => {
-            event.stopPropagation();
-            triggerRef.current?.focus({ preventScroll: true });
-            choose(operator);
-          }}>
-          <span className="transfer-operator-check">{operator.id === value && <Check size={13} aria-hidden="true" />}</span>
-          <span className="transfer-operator-name">{operator.label}</span>
-          <code>{operator.id}</code>
-        </div>)}
+      {options.map(operator => <div key={operator.id} role="option" id={`${listId}-${operator.id}`}
+        aria-selected={operator.id === value} className={`transfer-operator-option${operator.id === active.id ? ' is-active' : ''}`}
+        onPointerMove={() => setActiveId(operator.id)} onMouseDown={(event) => event.preventDefault()}
+        onClick={(event) => {
+          event.stopPropagation();
+          triggerRef.current?.focus({ preventScroll: true });
+          choose(operator);
+        }}>
+        <span className="transfer-operator-check">{operator.id === value && <Check size={13} aria-hidden="true" />}</span>
+        <span className="transfer-operator-name">{operator.label}
+          {descriptions[operator.label] && <small>{descriptions[operator.label]}</small>}
+        </span>
+        <code>{operator.id}</code>
       </div>)}
     </FloatingOptionList>}
   </div>;

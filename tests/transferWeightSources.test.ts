@@ -33,11 +33,11 @@ function fixture() {
   ];
   const source: KpiDataFieldSource = {
     ...weight('observations', 'speed'), id: 'speed-citation', latex: 'v',
-    transfer: { targetNetwork: 'TDM', operator: 'L2L_INVAVGW', weight: weight('observations', 'count') }
+    transfer: { targetNetwork: 'TDM', operator: 'L2L_RATE', weight: weight('observations', 'count') }
   };
   const kpi = {
     ...createBlankKpi(), id: 'speed', name: 'Network speed', linkNetwork: 'TDM' as const, sources: [source],
-    displayTransfer: { targetNetwork: 'OSM' as const, operator: 'L2L_INVAVGW' as const, weight: weight('model', 'travel') as TransferWeight }
+    displayTransfer: { targetNetwork: 'OSM' as const, operator: 'L2L_RATE' as const, weight: weight('model', 'travel') as TransferWeight }
   };
   kpi.spatialScales.link = { ...kpi.spatialScales.link, applicable: true, isBasicUnit: true };
   const dependent = { ...createBlankKpi(), id: 'downstream', sources: [{ type: 'kpi' as const, id: 'k', kpiId: kpi.id, latex: 's' }] };
@@ -66,12 +66,12 @@ test('both transfer weights count as table sources in readiness, support, filter
   const report = buildSystematicJsonExport(config, [kpi]);
   assert.equal(report.KPIs[0].Source.length, 3);
   assert.deepEqual(report.KPIs[0].DisplayTransfer?.call, {
-    operator: 'L2L_INVAVGW', arguments: ['OSM', 'TDM', { type: 'kpiResult', kpiId: kpi.id }, weight('model', 'travel')]
+    transfer_type: 'L2L', operator: 'Rate', target_layer: 'OSM', source_layer: 'TDM', source: { type: 'kpiResult', kpiId: kpi.id }, weight: weight('model', 'travel')
   });
   const exportedSource = report.KPIs[0].Source[0];
   assert.equal(exportedSource.type, 'dataField');
   assert.deepEqual(exportedSource.transfer?.call, {
-    operator: 'L2L_INVAVGW', arguments: ['TDM', 'TMC', weight('observations', 'speed'), weight('observations', 'count')]
+    transfer_type: 'L2L', operator: 'Rate', target_layer: 'TDM', source_layer: 'TMC', source: weight('observations', 'speed'), weight: weight('observations', 'count')
   });
   assert.equal(report.KPIs[0].LinkNetwork, 'TDM');
   assert.equal(buildTableSchemaJsonExport(config).PreprocessedConstants.observations.LinkNetwork, 'TMC');
@@ -86,15 +86,15 @@ test('the reporting export binds point layers and equation weights and preserves
     tag: '', formula: lhs + ' = 1', leftExpression: lhs, rightExpression: '1', generalExplanation: '', terms: []
   }] }];
   kpi.displayTransfer.weight = { type: 'equation', leftExpression: lhs };
-  kpi.sources[0].transfer = { targetNetwork: 'TDM', operator: 'P2L_SUM' };
+  kpi.sources[0].transfer = { targetNetwork: 'TDM', operator: 'P2L_QUANTITY' };
   const [exported] = buildSystematicJsonExport(config, [kpi]).KPIs;
   const source = exported.Source[0];
   assert.equal(source.type, 'dataField');
-  assert.deepEqual(source.transfer?.call?.arguments, ['TDM', 'observations', weight('observations', 'speed')]);
-  assert.deepEqual(exported.DisplayTransfer?.call?.arguments[3], { type: 'equation', leftExpression: lhs });
-  kpi.sources[0].transfer = { targetNetwork: 'TDM', operator: 'P2L_AVGW' };
+  assert.deepEqual(source.transfer?.call, { transfer_type: 'P2L', operator: 'Quantity', target_layer: 'TDM', source_layer: 'observations', source: weight('observations', 'speed') });
+  assert.deepEqual(exported.DisplayTransfer?.call?.weight, { type: 'equation', leftExpression: lhs });
+  kpi.sources[0].transfer = { targetNetwork: 'TDM', operator: 'P2L_QUALITY', weight: null };
   const partial = JSON.parse(JSON.stringify(buildSystematicJsonExport(config, [kpi]))).KPIs[0].Source[0];
-  assert.deepEqual(partial.transfer, { targetNetwork: 'TDM', operator: 'P2L_AVGW' });
+  assert.deepEqual(partial.transfer, { targetNetwork: 'TDM', operator: 'P2L_QUALITY', weight: null });
 });
 
 test('weights shared with explicit sources count once and equation weights add no table field', () => {
@@ -119,8 +119,8 @@ test('moving a weight column respects link networks and same-table source weight
     const result = moveTableField(config, 'observations', id, 'other-observations');
     assert.equal(result.moved, true);
     const source = result.config.kpis[0].sources[0] as KpiDataFieldSource;
-    assert.equal(source.transfer?.operator, 'L2L_INVAVGW');
-    assert.equal(source.transfer?.weight, undefined);
+    assert.equal(source.transfer?.operator, 'L2L_RATE');
+    assert.equal(source.transfer?.weight, null);
     assert.equal(source.dataSourceId, id === 'speed' ? 'other-observations' : 'observations');
   }
 });
@@ -138,80 +138,48 @@ function cellText(sheet: string, address: string) {
     .replaceAll('&amp;', '&');
 }
 
-test('Excel and JSON export the IF predicate and its field binding for both point counts', async () => {
-  const { config, kpi } = fixture();
-  config.dataSources.push({ id: 'events', name: 'Events', spatialUnit: 'Point', fieldGroups: [], fields: [
-    field('event'), field('injuries'), { ...field('mode'), dataType: 'enum', options: ['Walk', 'Cycle'] }
-  ] });
-  const condition = { fields: [{ fieldId: 'injuries', latex: 'i' }], expression: String.raw`i \ge 1` };
-  const conditionArg = { type: 'if', field: weight('events', 'injuries'), latex: 'i', expression: condition.expression };
-  const citation: KpiDataFieldSource = { ...weight('events', 'event'), id: 'eventCount', latex: 'n',
-    transfer: { targetNetwork: 'TMC', operator: 'P2L_COUNT', condition } };
-  kpi.sources = [citation];
-  config.kpis = [kpi];
-  for (const operator of ['P2L_COUNT', 'P2L_COUNTBY'] as const) {
-    const grouped = operator === 'P2L_COUNTBY';
-    citation.transfer = { targetNetwork: 'TMC', operator, condition, ...(grouped ? { groupByFieldIds: ['mode'] } : {}) };
-    const source = buildSystematicJsonExport(config, [kpi]).KPIs[0].Source[0];
-    assert.equal(source.type, 'dataField');
-    assert.deepEqual(source.transfer?.condition, { ...condition.fields[0], expression: condition.expression });
-    assert.deepEqual(source.transfer?.call?.arguments, [
-      'TMC', 'events', weight('events', 'event'), ...(grouped ? [[weight('events', 'mode')]] : []), conditionArg
-    ]);
-    const sheet = await conflationSheet(config, ['sourceConflations']);
-    assert.equal(cellText(sheet, 'A4'), `${operator}(T=TMC, P=Events, V=Events.event${grouped ? ', G=[Events.mode]' : ''}, IF=${condition.expression} [i = Events.injuries])`);
-
-    const expression = String.raw`i \ge 1 \land m = \text{Walk}`;
-    citation.transfer.condition = { fields: [...condition.fields, { fieldId: 'mode', latex: 'm' }], expression };
-    const [count, ...dependencies] = buildSystematicJsonExport(config, [kpi]).KPIs[0].Source;
-    assert.equal(count.type, 'dataField');
-    assert.deepEqual(count.transfer?.condition, citation.transfer.condition);
-    assert.deepEqual(dependencies.flatMap(field => field.type === 'dataField' && field.isCountConditionField ? [field.fieldId] : []).sort(), ['injuries', 'mode']);
-    assert.deepEqual(count.transfer?.call?.arguments.at(-1), {
-      type: 'if', fields: [{ field: weight('events', 'injuries'), latex: 'i' }, { field: weight('events', 'mode'), latex: 'm' }], expression
-    });
-    const updatedSheet = await conflationSheet(config, ['sourceConflations']);
-    assert.equal(cellText(updatedSheet, 'A4'), `${operator}(T=TMC, P=Events, V=Events.event${grouped ? ', G=[Events.mode]' : ''}, IF=${expression} [i = Events.injuries, m = Events.mode])`);
-  }
-});
-
-test('Count By tracks its domain fields as sources and exports the ordered grouping and result dimensions', async () => {
+test('Excel and JSON export all chosen arguments and dependencies on sources and results', async () => {
   const { config, kpi, dependent } = fixture();
   config.valueEnums = [{ id: 'modes', name: 'Travel modes', options: ['Car', 'Bus'] }];
-  config.dataSources.push({
-    id: 'events', name: 'Events', spatialUnit: 'Point', fieldGroups: [], fields: [
-      field('event'), { ...field('mode', 'Partial'), dataType: 'enum', enumId: 'modes' },
-      { ...field('period'), dataType: 'enum', options: ['AM', 'PM'] }
-    ]
-  }, { id: 'other-events', name: 'Other events', spatialUnit: 'Point', fieldGroups: [], fields: [] });
+  const domain = { ...field('mode', 'Partial'), dataType: 'enum' as const, enumId: 'modes' };
+  config.dataSources.push({ id: 'events', name: 'Events', spatialUnit: 'Point', fieldGroups: [], fields: [field('event'), field('injuries'), domain] });
+  const by = [weight('events', 'mode')];
+  const filter = { syntax: 'sql' as const, fields: [{ field: weight('events', 'injuries'), alias: 'i' }, { field: by[0], alias: 'm' }], expression: "i = 1 AND m = 'Car'" };
   const citation: KpiDataFieldSource = { ...weight('events', 'event'), id: 'events-count', latex: 'n',
-    transfer: { targetNetwork: 'OSM', operator: 'P2L_COUNTBY', groupByFieldIds: ['period', 'mode'] } };
-  kpi.sources = [citation, { ...weight('events', 'period'), id: 'explicit-period', latex: 'p' }];
-  delete (kpi as KpiMetric).displayTransfer;
-  const sources = effectiveKpiSources(kpi);
-  assert.deepEqual(sources.map(source => [source.type === 'dataField' && source.fieldId, !!source.isCountByField]),
-    [['event', false], ['period', false], ['mode', true]]);
-  assert.equal(sourceStatus(config, dependent), 'Partial');
-  assert.deepEqual(traceKpiSupport(config, weight('events', 'mode')).map(kpi => kpi.kpiId), [kpi.id, dependent.id]);
-  const [report] = buildSystematicJsonExport(config, [kpi]).KPIs;
-  const [source] = report.Source;
+    transfer: { targetNetwork: 'OSM', operator: 'P2L_COUNT', weight: weight('events', 'injuries'), filter, by } };
+  kpi.sources = [citation];
+  const [source, ...deps] = buildSystematicJsonExport(config, [kpi]).KPIs[0].Source;
   assert.equal(source.type, 'dataField');
-  assert.deepEqual(source.transfer?.call?.arguments[3], [weight('events', 'period'), weight('events', 'mode')]);
-  assert.deepEqual(source.transfer?.resultDimensions?.map(dim => [dim.id, dim.options]), [
-    ['period', ['AM', 'PM']], ['mode', ['Car', 'Bus']]
-  ]);
-  assert.deepEqual(resolveTransferInput(config, kpi, 'n_{period, mode}'), {
-    type: 'source', kpiId: kpi.id, sourceId: citation.id, latex: 'n_{period, mode}', variant: 'conflated'
+  assert.deepEqual(source.transfer?.call, {
+    transfer_type: 'P2L', operator: 'Count', target_layer: 'OSM', source_layer: 'events', source: weight('events', 'event'),
+    weight: weight('events', 'injuries'), filter, by: by[0]
   });
-  assert.equal(cellText(await conflationSheet(config, ['sourceConflations']), 'A4'),
-    'P2L_COUNTBY(T=OSM, P=Events, V=Events.event, G=[Events.period, Events.mode])');
+  assert.deepEqual(source.transfer?.resultDimensions?.map(dim => [dim.id, dim.options]), [['mode', ['Car', 'Bus']]]);
+  assert.deepEqual(deps.filter(f => f.isTransferFilter).map(f => [f.type === 'dataField' && f.fieldId, !!f.isTransferBy, !!f.isTransferWeight]),
+    [['injuries', false, true], ['mode', true, false]]);
+  assert.deepEqual(traceKpiSupport(config, by[0]).map(kpi => kpi.kpiId), [kpi.id, dependent.id]);
+  assert.deepEqual(resolveTransferInput(config, kpi, 'n_{mode}'), {
+    type: 'source', kpiId: kpi.id, sourceId: citation.id, latex: 'n_{mode}', variant: 'conflated'
+  });
+  assert.equal(cellText(await conflationSheet(config, ['sourceConflations']), 'A4').replaceAll('&apos;', "'"),
+    "P2L_COUNT(target_layer=OSM, source_layer=Events, source=Events.event, weight=Events.injuries, filter=i = 1 AND m = 'Car' [i = Events.injuries, m = Events.mode], by=Events.mode)");
 
-  assert.deepEqual(separatedTransferFields(config, 'events', 'mode'), { weights: 0, countBy: 1, conditions: 0 });
-  const moved = moveTableField(config, 'events', 'mode', 'other-events');
-  const counted = moved.config.kpis[0].sources[0] as KpiDataFieldSource;
-  assert.deepEqual(counted.transfer?.groupByFieldIds, ['period']);
-  const movedValue = moveTableField(config, 'events', 'event', 'other-events');
-  assert.deepEqual((movedValue.config.kpis[0].sources[0] as KpiDataFieldSource).transfer?.groupByFieldIds, []);
+  config.dataSources[1].fields.push(domain);
+  const binding = weight('model', 'mode');
+  const options = { by: [binding], filter: { syntax: 'sql' as const, fields: [{ field: binding, alias: 'm' }], expression: "m = 'Car'" } };
+  Object.assign(kpi.displayTransfer, options);
+  kpi.spatialScales.taz = { ...kpi.spatialScales.taz, applicable: true, areaTransfer: { operator: 'L2Z_COUNT', ...options } };
+  const report = buildSystematicJsonExport(config, [kpi]).KPIs[0];
+  assert.deepEqual(report.DisplayTransfer?.call?.by, binding);
+  assert.deepEqual(report.DisplayTransfer?.resultDimensions, source.transfer?.resultDimensions);
+  assert.deepEqual(traceKpiSupport(config, binding).map(kpi => kpi.kpiId), [kpi.id, dependent.id]);
+  const moved = moveTableField(config, 'model', 'mode', 'other-model').config;
+  const after = moved.kpis[0];
+  for (const transfer of [after.displayTransfer, after.spatialScales.taz.areaTransfer]) {
+    assert.deepEqual(transfer?.by, [weight('other-model', 'mode')]);
+    assert.deepEqual(transfer?.filter?.fields[0].field, weight('other-model', 'mode'));
+  }
+  assert.equal(cellText(await conflationSheet(moved, ['displayConflation']), 'A4').split('by=other-model.mode').length, 3);
 });
 
 test('optional Excel columns export named P2L and L2L arguments for each source citation and scenario', async () => {
@@ -238,11 +206,11 @@ test('optional Excel columns export named P2L and L2L arguments for each source 
   for (const scenario of kpi.scenarioNames) {
     const line = lines.find((entry) => entry.includes(scenario));
     assert.ok(line, `Missing ${scenario} citation`);
-    assert.ok(line.includes('L2L_INVAVGW(T=TDM, S=TMC, V=Speed & Flow.speed, W=Speed & Flow.count)'));
+    assert.ok(line.includes('L2L_RATE(target_layer=TDM, source_layer=TMC, source=Speed & Flow.speed, weight=Speed & Flow.count)'));
   }
   assert.ok(lines[0].endsWith('v_{0} (TMC Link) → v_{\\mathrm{TDM}, 0} (TDM Link)'));
   assert.ok(lines[1].endsWith('v_{1} (TMC Link) → u_{1} (TDM Link)'));
-  assert.equal(lines[2], 'P2L_COUNT(T=Rhino, P=Count stations, V=Count stations.volume)');
+  assert.equal(lines[2], 'P2L_COUNT(target_layer=Rhino, source_layer=Count stations, source=Count stations.volume)');
   const [exported] = buildSystematicJsonExport(config, [kpi]).KPIs;
   const [before, after, points] = exported.Source;
   assert.equal(before.type, 'dataField');
@@ -256,9 +224,9 @@ test('optional Excel columns export named P2L and L2L arguments for each source 
   });
   assert.equal(points.transfer?.symbols, undefined);
   assert.deepEqual(points.transfer?.call, {
-    operator: 'P2L_COUNT', arguments: ['Rhino', 'sensors', weight('sensors', 'volume')]
+    transfer_type: 'P2L', operator: 'Count', target_layer: 'Rhino', source_layer: 'sensors', source: weight('sensors', 'volume')
   });
-  assert.equal(cellText(sheet, 'C4'), 'L2L_INVAVGW(T=OSM, S=TDM, V=Calculated KPI (Network speed), W=Travel Model.travel)');
+  assert.equal(cellText(sheet, 'C4'), 'L2L_RATE(target_layer=OSM, source_layer=TDM, source=Calculated KPI (Network speed), weight=Travel Model.travel)');
   for (const [key, label] of [['sourceConflations', 'Source Conflations'], ['displayConflation', 'Display Conflation']] as const) {
     const only = await conflationSheet(config, [key]);
     assert.match(only, /<dimension ref="A1:A4"\/>/);
@@ -282,7 +250,7 @@ test('Excel display conflation includes a selected equation result and leaves mi
   const osm = { ...legacy, id: 'osm', linkNetwork: 'OSM' as const };
   config.kpis = [kpi, migrated, osm, dependent].map((entry, index) => ({ ...entry, displayNumber: index + 1 }));
   const sheet = await conflationSheet(config, ['displayConflation']);
-  assert.equal(cellText(sheet, 'A4'), 'L2L_INVAVGW(T=OSM, S=TDM, V=Equation (x_{Link}), W=Equation (x_{Link}))');
+  assert.equal(cellText(sheet, 'A4'), 'L2L_RATE(target_layer=OSM, source_layer=TDM, source=Equation (x_{Link}), weight=Equation (x_{Link}))');
   for (const address of ['A5', 'A6', 'A7']) assert.equal(cellText(sheet, address), '');
 });
 
@@ -297,21 +265,21 @@ test('area display transfers export in scale order using the basic network and c
     tag: '', formula: lhs + ' = n', leftExpression: lhs, rightExpression: 'n', generalExplanation: '', terms: []
   }] }];
   const equation = { ...kpi.spatialScales.taz, applicable: true, aggregationMethod: 'Original method', formula: 'x = old', leftExpression: 'x', rightExpression: 'old' };
-  kpi.spatialScales.taz = { ...equation, areaTransfer: { operator: 'L2A_AVGW', weight: fieldWeight } };
-  kpi.spatialScales.region = { ...equation, areaTransfer: { operator: 'L2A_INVAVGW', weight: { type: 'equation', leftExpression: lhs } } };
+  kpi.spatialScales.taz = { ...equation, areaTransfer: { operator: 'L2Z_QUALITY', weight: fieldWeight } };
+  kpi.spatialScales.region = { ...equation, areaTransfer: { operator: 'L2Z_RATE', weight: { type: 'equation', leftExpression: lhs } } };
   kpi.spatialScales.corridor = { ...equation };
   kpi.spatialScales.cell = { ...equation, areaTransfer: {} };
 
   const sheet = await conflationSheet(config, ['displayConflation']);
   assert.deepEqual(cellText(sheet, 'A4').split('\n'), [
-    'L2L_INVAVGW(T=OSM, S=TDM, V=Equation (trips_{Link}), W=model.travel)',
-    'L2A_AVGW(A=Analysis district, S=TDM, V=Equation (trips_{Link}), W=model.passengers)',
-    'L2A_INVAVGW(A=Region, S=TDM, V=Equation (trips_{Link}), W=Equation (trips_{Link}))'
+    'L2L_RATE(target_layer=OSM, source_layer=TDM, source=Equation (trips_{Link}), weight=model.travel)',
+    'L2Z_QUALITY(target_layer=Analysis district, source_layer=TDM, source=Equation (trips_{Link}), weight=model.passengers)',
+    'L2Z_RATE(target_layer=Region, source_layer=TDM, source=Equation (trips_{Link}), weight=Equation (trips_{Link}))'
   ]);
   const scales = JSON.parse(JSON.stringify(buildSystematicJsonExport(config, [kpi]))).KPIs[0]['Spatial Scales'];
   assert.deepEqual(scales.taz, {
-    applicable: true, isBasicUnit: false, areaTransfer: { operator: 'L2A_AVGW', weight: fieldWeight, call: {
-      operator: 'L2A_AVGW', arguments: ['taz', 'TDM', { type: 'equation', kpiId: kpi.id, groupIndex: 0, itemIndex: 0, latex: lhs }, fieldWeight]
+    applicable: true, isBasicUnit: false, areaTransfer: { operator: 'L2Z_QUALITY', weight: fieldWeight, call: {
+      transfer_type: 'L2Z', operator: 'Quality', target_layer: 'taz', source_layer: 'TDM', source: { type: 'equation', kpiId: kpi.id, groupIndex: 0, itemIndex: 0, latex: lhs }, weight: fieldWeight
     } }
   });
   assert.deepEqual(scales.corridor, equation);
@@ -343,7 +311,7 @@ test('scenario renaming follows equation weights on both the OSM and area transf
     tag: '', formula: lhs + ' = 1', leftExpression: lhs, rightExpression: '1', generalExplanation: '', terms: []
   }] }];
   kpi.displayTransfer.weight = equationWeight;
-  kpi.spatialScales.taz = { ...kpi.spatialScales.taz, applicable: true, areaTransfer: { operator: 'L2A_AVGW', weight: equationWeight } };
+  kpi.spatialScales.taz = { ...kpi.spatialScales.taz, applicable: true, areaTransfer: { operator: 'L2Z_QUALITY', weight: equationWeight } };
   const scenarios = reconcileKpiScenarios(config, { ...kpi, scenarioType: 'Inter-Scenario' });
   const renamed = reconcileKpiScenarios(config, { ...scenarios, scenarioNames: ['No build', 'Build'] });
   const newLhs = renamed.description.formulas[0].items[0].leftExpression;
@@ -358,33 +326,33 @@ test('Excel and JSON retain the named result and final expression of each spatia
     ...kpi, displayTransfer: { ...kpi.displayTransfer, resultLatex: 's_{OSM}', postExpression: '2s_{OSM}' }
   };
   metric.spatialScales.taz = { ...metric.spatialScales.taz, applicable: true,
-    areaTransfer: { operator: 'L2A_SUM', resultLatex: 's_{TAZ}', postExpression: 's_{TAZ}/100' } };
+    areaTransfer: { operator: 'L2Z_QUANTITY', resultLatex: 's_{TAZ}', postExpression: 's_{TAZ}/100' } };
   config.kpis = [metric];
 
   const exportCell = async () => cellText(await conflationSheet(config, ['displayConflation']), 'A4');
   const exportJson = () => JSON.parse(JSON.stringify(buildSystematicJsonExport(config, [metric]))).KPIs[0];
   assert.deepEqual((await exportCell()).split('\n'), [
-    's_{OSM} = L2L_INVAVGW(T=OSM, S=TDM, V=Calculated KPI (Network speed), W=model.travel)',
+    's_{OSM} = L2L_RATE(target_layer=OSM, source_layer=TDM, source=Calculated KPI (Network speed), weight=model.travel)',
     'Final expression: 2s_{OSM}',
-    's_{TAZ} = L2A_SUM(A=TAZ, S=TDM, V=Calculated KPI (Network speed))',
+    's_{TAZ} = L2Z_QUANTITY(target_layer=TAZ, source_layer=TDM, source=Calculated KPI (Network speed))',
     'Final expression: s_{TAZ}/100'
   ]);
   const exported = exportJson();
   assert.equal(exported.LinkNetwork, 'TDM');
   assert.equal(exported.DisplayTransfer.resultLatex, 's_{OSM}');
   assert.equal(exported.DisplayTransfer.postExpression, '2s_{OSM}');
-  assert.equal(exported.DisplayTransfer.call.arguments[1], 'TDM');
+  assert.equal(exported.DisplayTransfer.call.source_layer, 'TDM');
   const area = exported['Spatial Scales'].taz.areaTransfer;
   assert.equal(area.resultLatex, 's_{TAZ}');
   assert.equal(area.postExpression, 's_{TAZ}/100');
-  assert.equal(area.call.arguments[1], 'TDM');
+  assert.equal(area.call.source_layer, 'TDM');
 
   metric.linkNetwork = 'OSM';
   const native = exportJson();
   assert.equal(native.LinkNetwork, 'OSM');
   assert.equal(native.DisplayTransfer, undefined);
-  assert.equal(native['Spatial Scales'].taz.areaTransfer.call.arguments[1], 'OSM');
-  assert.equal(await exportCell(), 's_{TAZ} = L2A_SUM(A=TAZ, S=OSM, V=Calculated KPI (Network speed))\nFinal expression: s_{TAZ}/100');
+  assert.equal(native['Spatial Scales'].taz.areaTransfer.call.source_layer, 'OSM');
+  assert.equal(await exportCell(), 's_{TAZ} = L2Z_QUANTITY(target_layer=TAZ, source_layer=OSM, source=Calculated KPI (Network speed))\nFinal expression: s_{TAZ}/100');
   assert.deepEqual(native.Source.map((item) => item.fieldId), ['speed', 'count']);
   assert.deepEqual(traceKpiSupport(config, weight('model', 'travel')), []);
 });
@@ -399,7 +367,7 @@ test('result transfer exports bind the chosen equation or source symbol independ
   });
   metric.description.formulas = [{ name: 'Model', items: [lhs('n'), lhs('last')] }];
   const display = metric.displayTransfer!;
-  const area = metric.spatialScales.taz.areaTransfer = { operator: 'L2A_SUM', inputLatex: 'n' };
+  const area = metric.spatialScales.taz.areaTransfer = { operator: 'L2Z_QUANTITY', inputLatex: 'n' };
   metric.spatialScales.taz.applicable = true;
   config.kpis = [metric];
   const cell = async () => cellText(await conflationSheet(config, ['displayConflation']), 'A4');
@@ -408,26 +376,26 @@ test('result transfer exports bind the chosen equation or source symbol independ
   const source = (latex: string, variant: string) => ({ type: 'source', kpiId: metric.id, sourceId: citation.id, latex, variant });
 
   const initial = report();
-  assert.deepEqual(initial.DisplayTransfer.call.arguments[2], equation('last', 1));
-  assert.deepEqual(initial['Spatial Scales'].taz.areaTransfer.call.arguments[2], equation('n', 0));
-  assert.match(await cell(), /V=Equation \(last\), W=model\.travel\).*\n.*V=Equation \(n\)/);
+  assert.deepEqual(initial.DisplayTransfer.call.source, equation('last', 1));
+  assert.deepEqual(initial['Spatial Scales'].taz.areaTransfer.call.source, equation('n', 0));
+  assert.match(await cell(), /source=Equation \(last\), weight=model\.travel\).*\n.*source=Equation \(n\)/);
 
   display.inputLatex = 'v_{TDM}';
   area.inputLatex = 'v';
   const cited = report();
-  assert.deepEqual(cited.DisplayTransfer.call.arguments[2], source('v_{TDM}', 'conflated'));
-  assert.deepEqual(cited['Spatial Scales'].taz.areaTransfer.call.arguments[2], source('v', 'original'));
+  assert.deepEqual(cited.DisplayTransfer.call.source, source('v_{TDM}', 'conflated'));
+  assert.deepEqual(cited['Spatial Scales'].taz.areaTransfer.call.source, source('v', 'original'));
   assert.deepEqual((await cell()).split('\n'), [
-    'L2L_INVAVGW(T=OSM, S=TDM, V=Source (v_{TDM} · observations.speed · conflated), W=model.travel)',
-    'L2A_SUM(A=TAZ, S=TDM, V=Source (v · observations.speed · original))'
+    'L2L_RATE(target_layer=OSM, source_layer=TDM, source=Source (v_{TDM} · observations.speed · conflated), weight=model.travel)',
+    'L2Z_QUANTITY(target_layer=TAZ, source_layer=TDM, source=Source (v · observations.speed · original))'
   ]);
 
   display.inputLatex = 'not_available';
   const stale = report();
   assert.equal(stale.DisplayTransfer.inputLatex, 'not_available');
   assert.equal(stale.DisplayTransfer.call, undefined);
-  assert.match(await cell(), /^L2A_SUM\(/);
+  assert.match(await cell(), /^L2Z_QUANTITY\(/);
   delete display.inputLatex;
   metric.description.formulas[0].items.push(lhs('newLast'));
-  assert.deepEqual(report().DisplayTransfer.call.arguments[2], equation('newLast', 2));
+  assert.deepEqual(report().DisplayTransfer.call.source, equation('newLast', 2));
 });

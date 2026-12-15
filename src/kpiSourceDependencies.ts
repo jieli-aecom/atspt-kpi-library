@@ -1,6 +1,6 @@
 import { resultTransferNetwork, supportsAreaTransfer } from './linkTransfers.js';
-import { isPointCountOperator } from './sourceLinkTransfers.js';
-import { spatialScaleKeys, type KpiMetric, type KpiSourceItem, type TransferWeight } from './types.js';
+import { fieldKey } from './sourceLinkTransfers.js';
+import { spatialScaleKeys, type KpiMetric, type KpiSourceItem, type TransferWeight, type TransferSelection } from './types.js';
 
 type SourceSelection = {
   sources: readonly KpiSourceItem[];
@@ -9,41 +9,34 @@ type SourceSelection = {
   linkNetwork?: KpiMetric['linkNetwork'];
 };
 type FieldRef = Extract<TransferWeight, { type: 'dataField' }>;
-type TransferFieldRole = 'isTransferWeight' | 'isCountByField' | 'isCountConditionField';
+type TransferFieldRole = 'isTransferWeight' | 'isTransferBy' | 'isTransferFilter';
 type TransferFieldRoles = Partial<Record<TransferFieldRole, true>>;
 export type EffectiveKpiSource = KpiSourceItem & TransferFieldRoles;
 
-const fieldKey = (field: FieldRef) => JSON.stringify([field.dataSourceId, field.fieldId]);
-
 export function transferFieldDependencies(kpi: SourceSelection) {
   const fields = new Map<string, FieldRef & TransferFieldRoles>();
-  const add = (field?: TransferWeight, role: TransferFieldRole = 'isTransferWeight') => {
-    if (field?.type !== 'dataField') return;
+  const add = (field?: TransferWeight | null, role: TransferFieldRole = 'isTransferWeight') => {
+    if (field?.type !== 'dataField' || !field.fieldId || !field.dataSourceId) return;
     const key = fieldKey(field);
     fields.set(key, { ...field, ...fields.get(key), [role]: true });
   };
+  const collect = (transfer: TransferSelection) => {
+    add(transfer.weight);
+    add(transfer.targetWeights);
+    transfer.by?.forEach(ref => add(ref, 'isTransferBy'));
+    transfer.filter?.fields.forEach(({ field }) => add(field, 'isTransferFilter'));
+  };
   for (const source of kpi.sources) {
-    if (source.type !== 'dataField') continue;
-    add(source.transfer?.weight);
-    if (source.transfer?.operator === 'P2L_COUNTBY') {
-      for (const fieldId of source.transfer.groupByFieldIds ?? []) {
-        add({ type: 'dataField', dataSourceId: source.dataSourceId, fieldId }, 'isCountByField');
-      }
-    }
-    if (isPointCountOperator(source.transfer?.operator)) {
-      for (const { fieldId } of source.transfer?.condition?.fields ?? []) {
-        if (fieldId) add({ type: 'dataField', dataSourceId: source.dataSourceId, fieldId }, 'isCountConditionField');
-      }
-    }
+    if (source.type === 'dataField' && source.transfer) collect(source.transfer);
   }
   const display = kpi.displayTransfer;
-  if (display?.weight && kpi.linkNetwork !== 'OSM' && resultTransferNetwork(kpi, display)) add(display.weight);
+  if (display && kpi.linkNetwork !== 'OSM' && resultTransferNetwork(kpi, display)) collect(display);
   const { spatialScales } = kpi;
   if (spatialScales?.link?.isBasicUnit) {
     const basicScale = { spatialScales, linkNetwork: kpi.linkNetwork };
     for (const key of spatialScaleKeys) {
       const transfer = spatialScales[key]?.areaTransfer;
-      if (transfer?.weight && supportsAreaTransfer(basicScale, key) && resultTransferNetwork(kpi, transfer)) add(transfer.weight);
+      if (transfer && supportsAreaTransfer(basicScale, key) && resultTransferNetwork(kpi, transfer)) collect(transfer);
     }
   }
   return [...fields.values()];
@@ -57,7 +50,7 @@ export function effectiveKpiSources(kpi: SourceSelection): readonly EffectiveKpi
   const selected = new Set(kpi.sources.flatMap((source) => source.type === 'dataField' ? [fieldKey(source)] : []));
   const usedIds = new Set(kpi.sources.map((source) => source.id));
   const implicit = fields.filter((field) => !selected.has(fieldKey(field))).map((field) => {
-    const role = field.isTransferWeight ? 'weight' : field.isCountByField ? 'group' : 'condition';
+    const role = field.isTransferWeight ? 'weight' : field.isTransferBy ? 'group' : 'condition';
     let id = `transfer-${role}:${fieldKey(field)}`;
     while (usedIds.has(id)) id += `-${role}`;
     usedIds.add(id);

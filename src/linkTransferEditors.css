@@ -175,6 +175,12 @@
   color: #6c5c59;
 }
 
+/* Let authors see the filter expression while editing a source in the popover. */
+.selected-source-section:has(.link-transfer-body) {
+  max-height: min(420px, 55vh);
+  flex-shrink: 0.35;
+}
+
 .link-transfer-body {
   margin: 3px 2px 2px;
 }
@@ -208,35 +214,38 @@
   flex: 1 1 185px;
 }
 
-.grouping-field-count {
-  color: #647984;
-  font-weight: 400;
-}
-
-.point-count-condition {
+.transfer-options {
   display: flex;
-  align-items: baseline;
   flex-wrap: wrap;
-  gap: 3px 8px;
-  margin-top: 5px;
-}
-
-.point-count-condition-toggle {
-  display: inline-flex;
-  align-items: center;
   gap: 4px;
-  color: #395d70;
-  font-size: 11px;
-  font-weight: 600;
+  align-self: flex-end;
+  padding-block: 2px;
 }
 
-.point-count-condition-toggle input {
-  margin: 0;
+.transfer-option {
+  min-height: 23px;
+  padding: 2px 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
 }
 
-.point-count-condition-fields {
+.transfer-option.primary-weight {
+  border-color: #b4cdd7;
+  background: #eff6f8;
+  font-weight: 650;
+}
+
+.transfer-option:hover,
+.transfer-option[aria-pressed="true"] {
+  color: #204f62;
+  background: #dceef3;
+  border-color: #a1c4d0;
+  text-decoration: none;
+}
+
+.transfer-filter {
   display: grid;
-  flex: 1 1 280px;
+  flex: 1 1 100%;
   min-width: 0;
   gap: 4px;
 }
@@ -266,7 +275,7 @@
   cursor: help;
 }
 
-.point-count-condition-fields .latex-code-editor {
+.transfer-filter .latex-code-editor {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
@@ -275,7 +284,7 @@
   font-size: 11px;
 }
 
-.point-count-condition-preview {
+.transfer-filter-preview {
   grid-column: 1 / -1;
   min-width: 0;
   overflow-x: auto;

@@ -7,7 +7,7 @@ import {
 import { effectiveKpiSources } from './kpiSourceDependencies.js';
 import { areaTransferCall, displayTransferCall, sourceTransferCall, supportsAreaTransfer, transferGroups, transferOperators } from './linkTransfers.js';
 import { sourceTransferSymbols } from './sourceTransferSymbols.js';
-import { countByResultDimensions } from './countByFormula.js';
+import { sourceTransferDimensions, transferResultDimensions } from './transferGrouping.js';
 
 const unique = (values: string[]) => [...new Set(values)];
 
@@ -15,7 +15,7 @@ function exportBasicLinks(config: KpiPoolConfig, kpi: KpiMetric) {
   return {
     ...(kpi.linkNetwork ? { LinkNetwork: kpi.linkNetwork } : {}),
     ...(kpi.displayTransfer && kpi.linkNetwork !== 'OSM' ? {
-      DisplayTransfer: { ...kpi.displayTransfer, call: displayTransferCall(config, kpi) }
+      DisplayTransfer: { ...kpi.displayTransfer, resultDimensions: transferResultDimensions(config, kpi.displayTransfer), call: displayTransferCall(config, kpi) }
     } : {})
   };
 }
@@ -54,13 +54,11 @@ export const buildSystematicJsonExport = (config: KpiPoolConfig, kpis: readonly 
       Source: effectiveKpiSources(kpi).map((source) => {
         if (source.type !== 'dataField') return source;
         const group = dataSourceGroupBySourceId.get(source.dataSourceId);
-        const condition = source.transfer?.condition;
         return {
           ...source,
           ...(source.transfer ? { transfer: {
             ...source.transfer, call: sourceTransferCall(config, source), symbols: sourceTransferSymbols(config, source),
-            ...(condition?.fields.length === 1 ? { condition: { ...condition.fields[0], expression: condition.expression } } : {}),
-            ...(source.transfer.operator === 'P2L_COUNTBY' ? { resultDimensions: countByResultDimensions(config, source) } : {})
+            resultDimensions: sourceTransferDimensions(config, source)
           } } : {}),
           ...(group ? { dataSourceGroupId: group.id, dataSourceGroupName: group.name } : {})
         };
@@ -76,7 +74,7 @@ export const buildSystematicJsonExport = (config: KpiPoolConfig, kpis: readonly 
         if (!supportsAreaTransfer(kpi, key)) return [key, equation];
         return [key, {
           applicable: scale.applicable, isBasicUnit: scale.isBasicUnit,
-          areaTransfer: { ...areaTransfer, call: areaTransferCall(config, kpi, key) }
+          areaTransfer: { ...areaTransfer, resultDimensions: transferResultDimensions(config, areaTransfer), call: areaTransferCall(config, kpi, key) }
         }];
       })),
       'Performance Areas': unique([

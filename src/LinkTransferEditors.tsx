@@ -1,14 +1,14 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { ArrowRight, Check, ChevronDown, ChevronRight, Plus, Search, X } from 'lucide-react';
+import { ArrowRight, ChevronDown, ChevronRight, Plus, Search, X } from 'lucide-react';
 import { InlineMath } from 'react-katex';
-import { countByLabelLatex } from './countByFormula';
+import { groupLabelLatex } from './transferGrouping';
 import { latexReplacer } from './globalDefinitions';
 import { uniqueTransferLatex } from './sourceTransferSymbols';
 import { FloatingOptionList } from './FloatingOptionList';
 import { TransferOperatorPicker } from './TransferOperatorPicker';
 import { TransferInputPicker } from './TransferInputPicker';
-import { areaTransferIssue, countByDomainFields, displayTransferIssue, isCountByDomainField, isPointCountOperator, sourceTransferGroup, sourceTransferIssue, supportsAreaTransfer, transferOperators, type TransferGroup } from './linkTransfers';
-import { linkNetworks, type AreaTransfer, type CountCondition, type CountConditionField, type DataSource, type DataSourceField, type KpiDataFieldSource, type KpiMetric, type KpiPoolConfig, type LinkTransfer, type ResultLinkTransfer, type SpatialScaleKey, type TransferWeight } from './types';
+import { areaTransferIssue, displayTransferIssue, fieldKey, mapFilterIdentifiers, sourceTransferGroup, sourceTransferIssue, supportsAreaTransfer, transferOperators, type TransferGroup } from './linkTransfers';
+import { linkNetworks, type AreaTransfer, type TransferFilter, type TransferFilterField, type TransferSelection, type TransferField, type DataSource, type DataSourceField, type KpiDataFieldSource, type KpiMetric, type KpiPoolConfig, type LinkTransfer, type ResultLinkTransfer, type SpatialScaleKey, type TransferWeight } from './types';
 import './linkTransferEditors.css';
 
 type WeightOption = { weight: TransferWeight; name: string; detail: string };
@@ -18,7 +18,7 @@ function fieldOptions(config: KpiPoolConfig, tables: DataSource[]): WeightOption
   return tables.flatMap((table) => {
     const group = config.dataSourceGroups.find((group) => group.itemIds.includes(table.id));
     const detail = [group?.name, table.name].filter(Boolean).join(' · ');
-    return table.fields.map((field) => ({
+    return table.fields.filter(field => field.dataType === 'number').map((field) => ({
       weight: { type: 'dataField' as const, dataSourceId: table.id, fieldId: field.id },
       name: field.name,
       detail
@@ -45,7 +45,7 @@ const weightKey = (weight: TransferWeight) => JSON.stringify(weight.type === 'da
   : [weight.type, weight.leftExpression]);
 
 function TransferFieldPicker<T extends { name: string; detail: string }>({
-  label, placeholder, options, keyOf, selectedKeys, selectionLabel, emptyMessage, multiple = false, onPick
+  label, placeholder, options, keyOf, selectedKeys, selectionLabel, emptyMessage, onPick
 }: {
   label: string;
   placeholder: string;
@@ -54,7 +54,6 @@ function TransferFieldPicker<T extends { name: string; detail: string }>({
   selectedKeys: ReadonlySet<string>;
   selectionLabel: string;
   emptyMessage: string;
-  multiple?: boolean;
   onPick: (option: T) => void;
 }) {
   const inputId = useId();
@@ -74,7 +73,7 @@ function TransferFieldPicker<T extends { name: string; detail: string }>({
   const showOptions = () => { setQuery(''); setActiveIndex(0); setOpen(true); };
   const choose = (option: T) => {
     onPick(option);
-    if (!multiple) setOpen(false);
+    setOpen(false);
   };
   useEffect(() => {
     const list = listRef.current;
@@ -87,7 +86,7 @@ function TransferFieldPicker<T extends { name: string; detail: string }>({
   return <div className="link-transfer-field link-transfer-field-picker" onBlur={(event) => {
     if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false);
   }}>
-    <label htmlFor={inputId}>{label}{multiple && selectedKeys.size > 0 && <span className="grouping-field-count" aria-hidden="true"> · {selectedKeys.size}</span>}</label>
+    <label htmlFor={inputId}>{label}</label>
     <div className="source-table-quick-input" ref={anchorRef} title={selectionLabel || undefined}>
       <Search size={12} aria-hidden="true" />
       <input id={inputId} ref={inputRef} role="combobox" autoComplete="off" spellCheck={false} aria-autocomplete="list" aria-expanded={open}
@@ -116,14 +115,13 @@ function TransferFieldPicker<T extends { name: string; detail: string }>({
           else showOptions();
         }}><ChevronDown size={12} aria-hidden="true" /></button>
     </div>
-    {open && <FloatingOptionList id={listId} role="listbox" aria-multiselectable={multiple || undefined} aria-label={label} className="source-table-quick-options"
+    {open && <FloatingOptionList id={listId} role="listbox" aria-label={label} className="source-table-quick-options"
       anchorRef={anchorRef} listRef={listRef}>
       {matches.map((option, index) => {
         const key = keyOf(option);
         const selected = selectedKeys.has(key);
         return <div key={key} role="option" aria-selected={selected} id={`${listId}-${index}`}
           className={index === active ? 'is-active' : ''} onMouseDown={(event) => event.preventDefault()} onClick={() => choose(option)}>
-          {multiple && <span aria-hidden="true" className={`source-field-quick-check${selected ? ' is-selected' : ''}`}>{selected && <Check size={12} />}</span>}
           <span><strong>{option.name}</strong><small>{option.detail}</small></span>
         </div>;
       })}
@@ -142,75 +140,70 @@ function WeightPicker({ label, placeholder, options, weight, onPick }: {
     emptyMessage="No weights available." onPick={option => onPick(option.weight)} />;
 }
 
-function CountByFields({ config, table, transfer, onChange }: {
-  config: KpiPoolConfig; table: DataSource; transfer: LinkTransfer; onChange: TransferChange;
-}) {
-  const options = table.fields.filter(isCountByDomainField).map(field => ({
-    id: field.id, name: field.name || field.id,
-    detail: config.valueEnums.find(domain => domain.id === field.enumId)?.name || 'Custom domain'
-  }));
-  const selected = countByDomainFields(table, transfer);
-  const keys = new Set(selected.map(field => field.id));
-  return <TransferFieldPicker multiple label="Group by" placeholder="Search domain fields…" options={options} keyOf={option => option.id}
-    selectedKeys={keys} selectionLabel={selected.map(field => field.name || field.id).join(', ')}
-    emptyMessage="No domain fields in this point table." onPick={option => {
-      const groupByFieldIds = keys.has(option.id) ? [...keys].filter(id => id !== option.id) : [...keys, option.id];
-      onChange({ ...transfer, groupByFieldIds });
-    }} />;
+type FieldOption = { field: DataSourceField; ref: TransferField; name: string; detail: string };
+function fieldChoices(tables: DataSource[]): FieldOption[] {
+  return tables.flatMap(table => table.fields.map(field => ({
+    field, name: field.name || field.id, detail: table.name,
+    ref: { type: 'dataField' as const, dataSourceId: table.id, fieldId: field.id }
+  })));
 }
 
-function replaceConditionAlias(expression: string, previous: string, next: string, reserved: Set<string>) {
-  if (!previous || reserved.has(previous)) return expression;
-  const replacements = new Map([...reserved].map(name => [name, name]));
-  replacements.set(previous, next);
-  return latexReplacer(replacements)(expression);
+function ByPicker({ tables, by, onPick }: { tables: DataSource[]; by: TransferField[]; onPick: (field: TransferField) => void }) {
+  const fields = fieldChoices(tables);
+  const names = by.map(ref => {
+    const choice = fields.find(option => fieldKey(option.ref) === fieldKey(ref));
+    if (!choice) return 'Missing field';
+    return tables.length > 1 ? `${choice.name} · ${choice.detail}` : choice.name;
+  });
+  return <TransferFieldPicker label="By" placeholder="Search domain fields…" options={fields.filter(choice => choice.field.dataType === 'enum')}
+    keyOf={choice => fieldKey(choice.ref)} selectedKeys={new Set(by.map(fieldKey))}
+    selectionLabel={names.join(', ')} emptyMessage="No domain fields on this source layer." onPick={choice => onPick(choice.ref)} />;
 }
 
-function PointCountCondition({ table, source, transfer, onChange }: {
-  table: DataSource; source: KpiDataFieldSource; transfer: LinkTransfer; onChange: TransferChange;
+const blankField = (): TransferField => ({ type: 'dataField', dataSourceId: '', fieldId: '' });
+const sqlAlias = (field?: DataSourceField) => field?.name.trim().replace(/\W+/g, '_').replace(/^(?=\d)/, '_') || 'x';
+
+function FilterEditor({ tables, filter, update }: {
+  tables: DataSource[]; filter: TransferFilter; update: (next: TransferFilter) => void;
 }) {
-  const condition = transfer.condition;
-  const fields = condition?.fields ?? [];
-  const chosenIds = new Set(fields.map(field => field.fieldId));
-  const options = table.fields.map(field => ({ field, name: field.name || field.id, detail: table.name }));
+  const { fields } = filter;
+  const sql = filter.syntax === 'sql';
+  const chosenIds = new Set(fields.map(binding => fieldKey(binding.field)));
+  const options = fieldChoices(tables);
+  function replaceAlias(expression: string, previous: string, next: string, reserved: Set<string>) {
+    if (!previous || reserved.has(previous)) return expression;
+    if (sql) return mapFilterIdentifiers(expression, token => token.toLowerCase() === previous.toLowerCase() ? next : token);
+    const replacements = new Map([...reserved].map(name => [name, name]));
+    replacements.set(previous, next);
+    return latexReplacer(replacements)(expression);
+  }
   const aliasRef = useRef<HTMLInputElement | null>(null);
   const editorRef = useRef<HTMLDivElement>(null);
   const focusRow = useRef<number>();
   const [notice, setNotice] = useState('');
-  const fieldLatex = (field?: DataSourceField) => field?.preferredLatex.trim() || (field && countByLabelLatex(field.name)) || 'x';
-  const update = (next: CountCondition) => onChange({ ...transfer, condition: next });
-  const toggle = (enabled: boolean) => {
-    setNotice('');
-    if (enabled) {
-      const field = table.fields.find(entry => entry.id === source.fieldId);
-      update({ fields: [{ fieldId: field?.id ?? '', latex: fieldLatex(field) }], expression: '' });
-    } else {
-      const { condition: removed, ...unfiltered } = transfer;
-      onChange(unfiltered);
-    }
-  };
-  const updateField = (index: number, next: CountConditionField, expression = condition!.expression) => {
-    update({ fields: fields.map((field, i) => i === index ? next : field), expression });
+  const defaultAlias = (field?: DataSourceField) => sql ? sqlAlias(field) : field?.preferredLatex.trim() || (field && groupLabelLatex(field.name)) || 'x';
+  const updateField = (index: number, next: TransferFilterField, expression = filter.expression) => {
+    update({ ...filter, fields: fields.map((field, i) => i === index ? next : field), expression });
   };
   const setAlias = (index: number, input: HTMLInputElement, reserved: Set<string>) => {
     const field = fields[index];
-    const latex = input.value.trim();
-    input.value = latex;
-    if (latex === field.latex) return;
-    if (latex && reserved.has(latex)) {
-      input.value = field.latex;
-      setNotice(`The symbol ${latex} already belongs to another condition field.`);
+    const alias = input.value.trim();
+    input.value = alias;
+    if (alias === field.alias) return;
+    if (alias && (reserved.has(alias) || (sql && [...reserved].some(name => name.toLowerCase() === alias.toLowerCase())))) {
+      input.value = field.alias;
+      setNotice(`The alias ${alias} already belongs to another filter field.`);
       return;
     }
-    const previous = field.latex.trim();
-    const expression = replaceConditionAlias(condition!.expression, previous, latex, reserved);
-    if (!latex && expression !== condition!.expression) {
-      input.value = field.latex;
-      setNotice(`The condition uses ${previous}. Enter a new symbol or edit the condition first.`);
+    const previous = field.alias.trim();
+    const expression = replaceAlias(filter.expression, previous, alias, reserved);
+    if (!alias && expression !== filter.expression) {
+      input.value = field.alias;
+      setNotice(`The filter uses ${previous}. Enter a new alias or edit the filter first.`);
       return;
     }
-    setNotice(previous && reserved.has(previous) ? 'The previous symbol was shared. Review its uses in the condition.' : '');
-    updateField(index, { ...field, latex }, expression);
+    setNotice(previous && reserved.has(previous) ? 'The previous alias was shared. Review its uses in the filter.' : '');
+    updateField(index, { ...field, alias }, expression);
   };
   useEffect(() => {
     if (focusRow.current === undefined) return;
@@ -227,82 +220,112 @@ function PointCountCondition({ table, source, transfer, onChange }: {
     window.addEventListener('pointerdown', commitBeforeDismiss, true);
     return () => window.removeEventListener('pointerdown', commitBeforeDismiss, true);
   }, []);
-  return <div ref={editorRef} className="point-count-condition">
-    <label className="point-count-condition-toggle"><input type="checkbox" checked={Boolean(condition)}
-      onChange={event => toggle(event.target.checked)} />If</label>
-    {condition && <div className="point-count-condition-fields">
+  return <div ref={editorRef} className="transfer-filter">
       {fields.map((binding, index) => {
-        const selected = table.fields.find(field => field.id === binding.fieldId);
-        const reserved = new Set(fields.filter((_, i) => i !== index).map(field => field.latex.trim()).filter(Boolean));
-        const inUse = replaceConditionAlias(condition.expression, binding.latex.trim(), '', reserved) !== condition.expression;
-        const removalHint = `Edit the condition to remove ${binding.latex} before removing this field.`;
-        return <div key={index + ':' + binding.fieldId} className="condition-binding-row" role="group" aria-label={`Condition field ${index + 1}`}>
-          <TransferFieldPicker label="Condition field" placeholder="Search this point table…"
-            options={options.filter(({ field }) => field.id === binding.fieldId || !chosenIds.has(field.id))} keyOf={option => option.field.id}
-            selectedKeys={new Set(selected ? [selected.id] : [])} selectionLabel={selected?.name || selected?.id || ''}
-            emptyMessage="No fields available." onPick={({ field }) => {
-              if (field.id === binding.fieldId || chosenIds.has(field.id)) return;
-              const keepAlias = binding.latex.trim() && (condition.expression.trim() || binding.latex !== fieldLatex(selected));
-              const latex = keepAlias ? binding.latex : uniqueTransferLatex(fieldLatex(field), reserved);
+        const key = fieldKey(binding.field);
+        const selected = options.find(option => fieldKey(option.ref) === key);
+        const reserved = new Set(fields.filter((_, i) => i !== index).map(field => field.alias.trim()).filter(Boolean));
+        const inUse = replaceAlias(filter.expression, binding.alias.trim(), '', reserved) !== filter.expression;
+        const removalHint = `Edit the filter to remove ${binding.alias} before removing this field.`;
+        return <div key={index + ':' + key} className="condition-binding-row" role="group" aria-label={`Filter field ${index + 1}`}>
+          <TransferFieldPicker label="Filter field" placeholder="Search source fields…"
+            options={options.filter(({ ref }) => fieldKey(ref) === key || !chosenIds.has(fieldKey(ref)))} keyOf={option => fieldKey(option.ref)}
+            selectedKeys={new Set(selected ? [key] : [])} selectionLabel={selected ? (tables.length > 1 ? `${selected.name} · ${selected.detail}` : selected.name) : ''}
+            emptyMessage="No fields available." onPick={({ field, ref }) => {
+              if (chosenIds.has(fieldKey(ref))) return;
+              const keepAlias = binding.alias.trim() && (filter.expression.trim() || binding.alias !== defaultAlias(selected?.field));
+              let alias = defaultAlias(field);
+              if (sql) {
+                let suffix = 2;
+                while (reserved.has(alias)) alias = sqlAlias(field) + '_' + suffix++;
+              } else alias = uniqueTransferLatex(alias, reserved);
               setNotice('');
-              updateField(index, { fieldId: field.id, latex });
+              updateField(index, { field: ref, alias: keepAlias ? binding.alias : alias });
             }} />
-          <label className="link-transfer-field"><span>Field LaTeX</span>
-            <input key={binding.latex} className="latex-code-editor" spellCheck={false} defaultValue={binding.latex}
-              aria-required="true" aria-invalid={!binding.latex.trim() || reserved.has(binding.latex.trim())}
+          <label className="link-transfer-field"><span>{sql ? 'Field alias' : 'Field LaTeX'}</span>
+            <input key={binding.alias} className="latex-code-editor" spellCheck={false} defaultValue={binding.alias}
+              aria-required="true" aria-invalid={!binding.alias.trim() || reserved.has(binding.alias.trim())}
               onFocus={event => { aliasRef.current = event.currentTarget; }}
               onBlur={event => { aliasRef.current = null; setAlias(index, event.currentTarget, reserved); }}
               onKeyDown={event => { if (event.key === 'Enter' || event.key === 'Escape') event.currentTarget.blur(); }} />
           </label>
-          <button type="button" className="mini-icon-button condition-remove-field" aria-label={`Remove condition field ${index + 1}`}
+          <button type="button" className="mini-icon-button condition-remove-field" aria-label={`Remove filter field ${index + 1}`}
             aria-disabled={inUse} aria-description={inUse ? removalHint : undefined}
-            title={inUse ? removalHint : 'Remove condition field'} onClick={() => {
+            title={inUse ? removalHint : 'Remove filter field'} onClick={() => {
               if (inUse) { setNotice(removalHint); return; }
               focusRow.current = Math.max(0, Math.min(index, fields.length - 2));
               setNotice('');
-              update({ ...condition, fields: fields.filter((_, i) => i !== index) });
+              update({ ...filter, fields: fields.filter((_, i) => i !== index) });
             }}><X size={12} /></button>
         </div>;
       })}
-      <button type="button" className="link-transfer-action condition-add-field" aria-label="Add condition field"
-        disabled={chosenIds.has('') || table.fields.every(field => chosenIds.has(field.id))} onClick={() => {
+      <button type="button" className="link-transfer-action condition-add-field" aria-label="Add filter field"
+        disabled={fields.some(binding => !binding.field.fieldId) || options.every(({ ref }) => chosenIds.has(fieldKey(ref)))} onClick={() => {
           setNotice('');
           focusRow.current = fields.length;
-          update({ ...condition, fields: [...fields, { fieldId: '', latex: '' }] });
+          update({ ...filter, fields: [...fields, { field: blankField(), alias: '' }] });
         }}><Plus size={12} />Add field</button>
       {notice && <span className="link-transfer-issue" role="status">{notice}</span>}
-      <label className="link-transfer-field"><span>Condition LaTeX</span>
-        <input className="latex-code-editor" spellCheck={false} value={condition.expression}
-          placeholder={`${fields[0]?.latex.trim() || 'x'} > 0`} aria-required="true" aria-invalid={!condition.expression.trim()}
-          onChange={event => update({ ...condition, expression: event.target.value })} />
+      <label className="link-transfer-field"><span>{sql ? 'Filter expression (SQL)' : 'Filter expression (LaTeX)'}</span>
+        <input className="latex-code-editor" spellCheck={false} value={filter.expression}
+          placeholder={`${fields[0]?.alias.trim() || 'x'} > 0`} aria-required="true" aria-invalid={!filter.expression.trim()}
+          onChange={event => update({ ...filter, expression: event.target.value })} />
       </label>
-      {condition.expression.trim() && <span className="point-count-condition-preview" role="math" aria-label={condition.expression}>
-        <InlineMath math={condition.expression} errorColor="#b42318" />
+      {!sql && filter.expression.trim() && <span className="transfer-filter-preview" role="math" aria-label={filter.expression}>
+        <InlineMath math={filter.expression} errorColor="#b42318" />
       </span>}
-    </div>}
   </div>;
 }
 
-type OperatorSelection = Pick<LinkTransfer, 'operator' | 'weight'>;
-
-function OperatorControls({ group, transfer, onChange, weightOptions, weightLabel = 'Weight field', weightPlaceholder = 'Search fields in this table…' }: {
+function OperatorControls({ group, transfer, onChange, tables, targets, weightOptions, source, config }: {
   group: TransferGroup;
-  transfer: OperatorSelection;
-  onChange: (selection: OperatorSelection) => void;
+  config: KpiPoolConfig;
+  transfer: TransferSelection;
+  onChange: (selection: TransferSelection) => void;
+  tables: DataSource[];
+  targets: DataSource[];
   weightOptions: () => WeightOption[];
-  weightLabel?: string;
-  weightPlaceholder?: string;
+  source?: KpiDataFieldSource;
 }) {
-  const selected = transferOperators.find((entry) => entry.group === group && entry.id === transfer.operator);
+  const numericSource = !source || tables[0].fields.find(field => field.id === source.fieldId)?.dataType === 'number';
+  const selected = transferOperators.find(entry => entry.group === group && entry.id === transfer.operator);
+  const { weight, targetWeights, by, filter } = transfer;
+  const option = (key: 'weight' | 'targetWeights' | 'by' | 'filter', label: string) => {
+    const enabled = transfer[key] !== undefined;
+    return <button type="button" className={`link-transfer-action transfer-option${key === 'weight' ? ' primary-weight' : ''}`}
+      aria-pressed={enabled} aria-label={`${enabled ? 'Remove' : 'Add'} ${label.toLowerCase()}`} onClick={() => {
+        const next = { ...transfer };
+        if (enabled) delete next[key];
+        else if (key === 'filter') {
+          const field = source && tables[0].fields.find(item => item.id === source.fieldId);
+          const ref = source ? { type: 'dataField' as const, dataSourceId: source.dataSourceId, fieldId: source.fieldId } : blankField();
+          next.filter = { syntax: 'sql', fields: [{ field: ref, alias: field ? sqlAlias(field) : '' }], expression: '' };
+        } else if (key === 'by') next.by = [];
+        else next[key] = null;
+        onChange(next);
+      }}>{enabled ? <X size={12} /> : <Plus size={12} />}{label}</button>;
+  };
   return <>
-    <TransferOperatorPicker group={group} value={selected?.id} onChange={(operator) => {
-      onChange({ operator: operator.id,
-        ...(operator.requiresWeight && transfer.weight ? { weight: transfer.weight } : {}) });
+    <TransferOperatorPicker group={group} numericSource={numericSource} value={selected?.id} onChange={operator => {
+      const next = { ...transfer, operator: operator.id };
+      if (!operator.optionalParameters.includes('weight')) delete next.weight;
+      if (!operator.optionalParameters.includes('target_weights')) delete next.targetWeights;
+      onChange(next);
     }} />
-    {selected?.requiresWeight && <WeightPicker
-      label={weightLabel}
-      placeholder={weightPlaceholder}
-      options={weightOptions()} weight={transfer.weight} onPick={(weight) => onChange({ operator: selected.id, weight })} />}
+    {selected && <div className="transfer-options" role="group" aria-label="Optional arguments">
+      {selected.optionalParameters.includes('weight') && option('weight', 'Weight')}
+      {option('filter', 'Filter')}
+      {option('by', 'By')}
+      {selected.optionalParameters.includes('target_weights') && option('targetWeights', 'Target weights')}
+    </div>}
+    {weight !== undefined && <WeightPicker label="Weight" placeholder={source ? 'Search numeric fields…' : 'Search fields or equation outputs…'}
+      options={weightOptions()} weight={weight ?? undefined} onPick={weight => onChange({ ...transfer, weight })} />}
+    {targetWeights !== undefined && <WeightPicker label="Target weights" placeholder="Search target fields…"
+      options={fieldOptions(config, targets)} weight={targetWeights ?? undefined} onPick={ref => {
+        if (ref.type === 'dataField') onChange({ ...transfer, targetWeights: ref });
+      }} />}
+    {by && <ByPicker tables={tables} by={by} onPick={field => onChange({ ...transfer, by: [field] })} />}
+    {filter && <FilterEditor tables={tables} filter={filter} update={filter => onChange({ ...transfer, filter })} />}
   </>;
 }
 
@@ -343,18 +366,10 @@ export function SourceTransferEditor({ config, source, onChange }: {
             {targetOptions.map((network) => <option key={network} value={network}>{network} Link</option>)}
           </select>
         </label>
-        {target && transfer && <OperatorControls group={group} transfer={transfer}
-          onChange={(selection) => {
-            const count = isPointCountOperator(selection.operator);
-            if (count && transfer.operator === selection.operator) return;
-            const condition = count && isPointCountOperator(transfer.operator) ? transfer.condition : undefined;
-            onChange({ targetNetwork: target, ...selection, ...(condition ? { condition } : {}) });
-          }} weightOptions={() => fieldOptions(config, [table])} />}
-        {group === 'P2L' && target && transfer?.operator === 'P2L_COUNTBY' &&
-          <CountByFields config={config} table={table} transfer={transfer} onChange={onChange} />}
+        {target && transfer && <OperatorControls config={config} group={group} transfer={transfer} tables={[table]} source={source}
+          targets={config.dataSources.filter(t => t.linkNetwork === target && sourceTransferGroup(config, t) === 'L2L')}
+          onChange={selection => onChange({ targetNetwork: target, ...selection })} weightOptions={() => fieldOptions(config, [table])} />}
       </div>
-      {group === 'P2L' && target && transfer && isPointCountOperator(transfer.operator) &&
-        <PointCountCondition table={table} source={source} transfer={transfer} onChange={onChange} />}
       {issue && <div className="link-transfer-issue" role="status">{issue}</div>}
     </div>}
   </div>;
@@ -363,7 +378,7 @@ export function SourceTransferEditor({ config, source, onChange }: {
 function ResultTransferEditor({ config, kpi, group, target, transfer, issue, onChange, renderInputLatex, children }: {
   config: KpiPoolConfig;
   kpi: KpiMetric;
-  group: 'L2L' | 'L2A';
+  group: 'L2L' | 'L2Z';
   target: string;
   transfer: AreaTransfer;
   issue?: string;
@@ -372,10 +387,13 @@ function ResultTransferEditor({ config, kpi, group, target, transfer, issue, onC
   children?: ReactNode;
 }) {
   const network = kpi.linkNetwork;
-  const area = group === 'L2A';
-  const title = area ? 'Link-to-area transfer' : 'OSM display transfer';
+  const area = group === 'L2Z';
+  const tables = config.dataSources.filter(table => table.linkNetwork === network && sourceTransferGroup(config, table) === 'L2L');
+  const targets = config.dataSources.filter(table => area ? table.spatialUnit === target :
+    table.linkNetwork === 'OSM' && sourceTransferGroup(config, table) === 'L2L');
+  const title = area ? 'Link-to-zone transfer' : 'OSM display transfer';
   const linkLabel = config.spatialScaleDefinitions.link.name;
-  return <div className={area ? 'spatial-scale-formula-body link-transfer-area' : 'link-transfer-display'} role="group" aria-label={area ? `${target} link-to-area transfer` : title}>
+  return <div className={area ? 'spatial-scale-formula-body link-transfer-area' : 'link-transfer-display'} role="group" aria-label={area ? `${target} link-to-zone transfer` : title}>
     <div className="link-transfer-heading">
       {!area && <strong>{title}</strong>}
       <TransferInputPicker config={config} kpi={kpi} inputLatex={transfer.inputLatex} renderInputLatex={renderInputLatex}
@@ -383,13 +401,8 @@ function ResultTransferEditor({ config, kpi, group, target, transfer, issue, onC
       <span>{network ? `${network} ${linkLabel}` : ''} <ArrowRight size={12} aria-label="to" /> {target}</span>
     </div>
     <div className="link-transfer-controls">
-      {network && <OperatorControls key={network} group={group} transfer={transfer}
-        onChange={selection => onChange({ ...transfer, weight: undefined, ...selection })}
-        weightLabel={area ? 'Aggregation weight' : 'Display weight'}
-        weightPlaceholder="Search fields or equation outputs…" weightOptions={() => [
-          ...formulaOptions(kpi),
-          ...fieldOptions(config, config.dataSources.filter(table => table.linkNetwork === network && sourceTransferGroup(config, table) === 'L2L'))
-        ]} />}
+      {network && <OperatorControls config={config} key={network} group={group} transfer={transfer} tables={tables} targets={targets}
+        onChange={onChange} weightOptions={() => [...formulaOptions(kpi), ...fieldOptions(config, tables)]} />}
     </div>
     {issue && <div className="link-transfer-issue" role="status">{issue}</div>}
     {transfer.operator && !issue ? children : null}
@@ -419,6 +432,6 @@ export function AreaTransferEditor({ config, kpi, scale, onChange, renderInputLa
 }) {
   const transfer = kpi.spatialScales[scale].areaTransfer;
   if (!transfer || !supportsAreaTransfer(kpi, scale)) return null;
-  return <ResultTransferEditor config={config} kpi={kpi} group="L2A" target={config.spatialScaleDefinitions[scale].name}
+  return <ResultTransferEditor config={config} kpi={kpi} group="L2Z" target={config.spatialScaleDefinitions[scale].name}
     transfer={transfer} issue={areaTransferIssue(config, kpi, scale)} onChange={onChange} renderInputLatex={renderInputLatex}>{children}</ResultTransferEditor>;
 }

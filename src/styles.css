@@ -5971,7 +5971,7 @@ h1 {
   font-weight: 650;
 }
 
-.selected-source-domain.is-count-source b::before {
+.selected-source-domain.is-grouped-source b::before {
   content: 'Source domain: ';
 }
 

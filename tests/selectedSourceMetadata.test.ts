@@ -6,7 +6,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { createBlankConfig } from '../src/configSchema.ts';
-import { countByResultDimensions } from '../src/countByFormula.ts';
+import { sourceTransferDimensions } from '../src/transferGrouping.ts';
 import { fieldFlagTone } from '../src/fieldFlags.ts';
 import { sourceSpatialLabel, sourceTransferIssue } from '../src/linkTransfers.ts';
 import { isScenarioTable } from '../src/scenarios.ts';
@@ -24,7 +24,7 @@ const compiled = ts.transpileModule(`${metadata}
   })`, { compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React } }).outputText;
 const inert = () => null;
 const selectedRow = runInNewContext(compiled, {
-  React, countByResultDimensions, fieldFlagTone, sourceSpatialLabel, sourceTransferIssue, isScenarioTable, citationFormulaOptions,
+  React, sourceTransferDimensions, fieldFlagTone, sourceSpatialLabel, sourceTransferIssue, isScenarioTable, citationFormulaOptions,
   selectionGroups: [], unusedSourceIds: new Set(), transientHighlightedSourceId: undefined, filterMode: false, fieldOwner: undefined,
   sourceItemTooltip: inert, viewSourceDimensionDomain: inert, ViewDomainButton: inert, DebouncedInput: inert,
   FieldFlags: inert, InlineMath: inert, Eye: inert, Trash2: inert, SourceTransferEditor: inert
@@ -40,7 +40,7 @@ function fixture() {
     fieldGroups: [{ id: 'counts', dimensions: [axis], fieldIds: ['events'], position: 0 }],
     fields: [field, { ...field, id: 'type', name: 'Crash Type', options: ['Rear end', 'Head on'] }] }];
   const source: KpiDataFieldSource = { id: 'citation', type: 'dataField', dataSourceId: 'crashes', fieldId: 'events', latex: 'e',
-    transfer: { targetNetwork: 'TDM', operator: 'P2L_COUNTBY', groupByFieldIds: ['type'] } };
+    transfer: { targetNetwork: 'TDM', operator: 'P2L_COUNT', by: ['type'].map(fieldId => ({ type: 'dataField' as const, dataSourceId: 'crashes', fieldId })) } };
   const render = () => renderToStaticMarkup(selectedRow(config, source));
   return { config, field, axis, source, render };
 }
@@ -53,7 +53,7 @@ test('a selected Count By field retains its own value domain and dimensions befo
     delete field.enumId;
     const custom = render();
     assert.match(custom, /<b>Custom domain<\/b><small>Validated, Estimated<\/small>/);
-    assert.match(custom, /<b>Source dimension · Crash Severity<\/b><small>Fatal, Serious<\/small>[\s\S]*<b>Count by Crash Type<\/b><small>Rear end, Head on<\/small>/);
+    assert.match(custom, /<b>Source dimension · Crash Severity<\/b><small>Fatal, Serious<\/small>[\s\S]*<b>Group by Crash Type<\/b><small>Rear end, Head on<\/small>/);
     assert.match(custom, /class="selected-source-name">[^<]*Events by Crash Severity, Crash Type</);
     field.enumId = 'report';
     const global = render();
@@ -65,13 +65,13 @@ test('a selected Count By field retains its own value domain and dimensions befo
 test('ordinary fields and incomplete Count By selections keep the original metadata', () => {
   const { source, render } = fixture();
   const transfer = source.transfer!;
-  for (const selected of [undefined, { ...transfer, groupByFieldIds: [] }]) {
+  for (const selected of [undefined, { ...transfer, by: [] }]) {
     source.transfer = selected;
     const markup = render();
     assert.match(markup, /<b>Custom domain<\/b><small>Validated, Estimated<\/small>/);
     const role = selected ? 'Source dimension ·' : 'by';
     assert.ok(markup.includes(`<b>${role} Crash Severity</b><small>Fatal, Serious</small>`));
-    assert.doesNotMatch(markup, /Count by Crash Type|conflated to TDM/);
+    assert.doesNotMatch(markup, /Group by Crash Type|conflated to TDM/);
   }
 });
 
@@ -83,5 +83,5 @@ test('matching field and Count By dimensions retain both roles while the source 
   axis.options = grouping.options;
   const markup = render();
   assert.match(markup, /class="selected-source-name">[^<]*Events by Crash Type</);
-  assert.match(markup, /<b>Source dimension · Crash Type<\/b>[\s\S]*<b>Count by Crash Type<\/b>/);
+  assert.match(markup, /<b>Source dimension · Crash Type<\/b>[\s\S]*<b>Group by Crash Type<\/b>/);
 });

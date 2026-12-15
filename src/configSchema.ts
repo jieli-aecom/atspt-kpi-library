@@ -6,7 +6,7 @@ import { defaultSpatialScaleDefinitions, spatialScaleDefinitionKeys, sourceTable
 import { sourceTableUnit } from './types.js';
 import { migrateParcelTerminology } from './parcelTerminology.js';
 import { normalizeScenarioNames, reconcileKpiScenarios, migrateScenarioDecoration, scenarioBaseFromLatex, scenarioLatex } from './scenarios.js';
-import { isLinkNetwork, isPointCountOperator, isTransferOperatorId, mapTransferExpressions, reconcileLinkTransfers } from './linkTransfers.js';
+import { isLinkNetwork, isTransferOperatorId, mapTransferExpressions, reconcileLinkTransfers, sourceTransferIssue } from './linkTransfers.js';
 import { networkQualifiedLatex, sourceTransferSymbols, uniqueTransferLatex } from './sourceTransferSymbols.js';
 import { z } from 'zod';
 import { sourceStatuses, fieldStatus } from './sourceStatus.js';
@@ -14,7 +14,8 @@ import {
   CURRENT_SCHEMA_VERSION,
   linkNetworks,
   type AreaTransfer,
-  type CountCondition,
+  type TransferFilter,
+  type TransferField,
   type LinkTransfer,
   type TransferOperatorId,
   kpiStatuses,
@@ -79,26 +80,27 @@ const formulaItemSchema = z.object({
   terms: z.array(formulaTermSchema)
 });
 
+const transferFieldSchema = z.object({ type: z.literal('dataField'), dataSourceId: z.string(), fieldId: z.string() });
 const transferWeightSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('dataField'), dataSourceId: z.string().min(1), fieldId: z.string().min(1) }),
-  z.object({ type: z.literal('equation'), leftExpression: z.string().trim().min(1) })
+  transferFieldSchema, z.object({ type: z.literal('equation'), leftExpression: z.string().trim().min(1) })
 ]);
 const operatorSelectionSchema = z.object({
   operator: z.custom<TransferOperatorId>(isTransferOperatorId).optional(),
   resultLatex: z.string().optional(),
-  weight: transferWeightSchema.optional()
+  weight: transferWeightSchema.nullable().optional(),
+  targetWeights: transferFieldSchema.nullable().optional(),
+  by: z.array(transferFieldSchema).optional(),
+  filter: z.object({
+    syntax: z.enum(['sql', 'latex']),
+    fields: z.array(z.object({ field: transferFieldSchema, alias: z.string() })), expression: z.string()
+  }).optional()
 });
 const areaTransferSchema = operatorSelectionSchema.extend({
   sourceNetwork: z.enum(linkNetworks).optional(),
   inputLatex: z.string().optional(),
   postExpression: z.string().optional()
 });
-const linkTransferSchema = operatorSelectionSchema.extend({
-  targetNetwork: z.enum(linkNetworks), groupByFieldIds: z.array(z.string().min(1)).optional(),
-  condition: z.object({
-    fields: z.array(z.object({ fieldId: z.string(), latex: z.string() })), expression: z.string()
-  }).optional()
-});
+const linkTransferSchema = operatorSelectionSchema.extend({ targetNetwork: z.enum(linkNetworks) });
 const resultLinkTransferSchema = areaTransferSchema.extend({ targetNetwork: z.enum(linkNetworks) });
 const spatialScaleSchema = z.object({
   applicable: z.boolean(),
@@ -110,34 +112,55 @@ const spatialScaleSchema = z.object({
   areaTransfer: areaTransferSchema.optional()
 });
 
-const repairTransferSelection = (raw: Record<string, unknown>): AreaTransfer => {
-  const weight = transferWeightSchema.safeParse(raw.weight);
-  return {
-    ...(isTransferOperatorId(raw.operator) ? { operator: raw.operator } : {}),
-    ...(typeof raw.resultLatex === 'string' ? { resultLatex: raw.resultLatex } : {}),
-    ...(weight.success ? { weight: weight.data } : {})
-  };
+const legacyStatistics: Record<string, string> = {
+  SUM: 'QUANTITY', AVG: 'QUALITY', INVAVG: 'RATE', CAT: 'CATEGORY', MIN: 'MINIMUM', MAX: 'MAXIMUM', COUNTBY: 'COUNT'
 };
-const repairCountCondition = (raw: unknown): CountCondition => {
-  const condition = isRecord(raw) ? raw : {};
+
+function repairFilter(raw: unknown, legacyTable?: string): TransferFilter {
+  const filter = isRecord(raw) ? raw : {};
   // Through v65 a condition held its single field and symbol alongside the expression.
-  const fields = Array.isArray(condition.fields) ? condition.fields : [condition];
+  const fields = Array.isArray(filter.fields) ? filter.fields : [filter];
   return {
-    fields: fields.map(entry => ({
-      fieldId: isRecord(entry) && typeof entry.fieldId === 'string' ? entry.fieldId : '',
-      latex: isRecord(entry) && typeof entry.latex === 'string' ? entry.latex : ''
-    })),
-    expression: typeof condition.expression === 'string' ? condition.expression : ''
+    syntax: legacyTable || filter.syntax === 'latex' ? 'latex' : 'sql',
+    fields: fields.map(value => {
+      const entry = isRecord(value) ? value : {};
+      const alias = legacyTable ? entry.latex : entry.alias;
+      const ref = transferFieldSchema.safeParse(entry.field);
+      const field: TransferField = legacyTable || !ref.success
+        ? { type: 'dataField', dataSourceId: legacyTable ?? '', fieldId: typeof entry.fieldId === 'string' ? entry.fieldId : '' }
+        : ref.data;
+      return { field, alias: typeof alias === 'string' ? alias : '' };
+    }),
+    expression: typeof filter.expression === 'string' ? filter.expression : ''
   };
+}
+
+const repairTransferSelection = (raw: Record<string, unknown>, tableId?: string): AreaTransfer => {
+  const old = typeof raw.operator === 'string' && /^(P2L|L2L|L2A)_(SUMW?|AVGW?|INVAVGW?|CATW?|MIN|MAX|COUNTBY)$/.exec(raw.operator);
+  const operator = old ? `${old[1] === 'L2A' ? 'L2Z' : old[1]}_${legacyStatistics[old[2].replace(/W$/, '')]}` : raw.operator;
+  const weight = transferWeightSchema.safeParse(raw.weight);
+  const target = transferFieldSchema.safeParse(raw.targetWeights);
+  const selection: AreaTransfer = {
+    ...(isTransferOperatorId(operator) ? { operator } : {}),
+    ...(typeof raw.resultLatex === 'string' ? { resultLatex: raw.resultLatex } : {})
+  };
+  if ((old && old[2].endsWith('W')) || raw.weight !== undefined) selection.weight = weight.success ? weight.data : null;
+  if (raw.targetWeights !== undefined) selection.targetWeights = target.success ? target.data : null;
+  if (raw.filter !== undefined) selection.filter = repairFilter(raw.filter);
+  else if (tableId && raw.condition !== undefined && (raw.operator === 'P2L_COUNT' || raw.operator === 'P2L_COUNTBY')) {
+    selection.filter = repairFilter(raw.condition, tableId);
+  }
+  if (tableId && raw.operator === 'P2L_COUNTBY') {
+    selection.by = (Array.isArray(raw.groupByFieldIds) ? raw.groupByFieldIds : [])
+      .map(id => ({ type: 'dataField', dataSourceId: tableId, fieldId: typeof id === 'string' ? id : '' }));
+  } else if (raw.by !== undefined) {
+    const by = transferFieldSchema.array().safeParse(raw.by);
+    selection.by = by.success ? by.data : [];
+  }
+  return selection;
 };
-const repairLinkTransfer = (raw: unknown): LinkTransfer | undefined => {
-  if (!isRecord(raw) || !isLinkNetwork(raw.targetNetwork)) return;
-  return {
-    targetNetwork: raw.targetNetwork, ...repairTransferSelection(raw),
-    ...(raw.operator === 'P2L_COUNTBY' && Array.isArray(raw.groupByFieldIds)
-      ? { groupByFieldIds: raw.groupByFieldIds.filter((id): id is string => typeof id === 'string' && !!id) } : {}),
-    ...(isPointCountOperator(raw.operator) && raw.condition !== undefined ? { condition: repairCountCondition(raw.condition) } : {})
-  };
+const repairLinkTransfer = (raw: unknown, tableId: string): LinkTransfer | undefined => {
+  if (isRecord(raw) && isLinkNetwork(raw.targetNetwork)) return { targetNetwork: raw.targetNetwork, ...repairTransferSelection(raw, tableId) };
 };
 const repairAreaTransfer = (raw: Record<string, unknown>): AreaTransfer => {
   const expressions = {
@@ -2602,7 +2625,7 @@ const repairKpiSources = (rawValue: unknown, warnings: string[], kpiName: string
     const fieldId = stringValue(rawSource.fieldId ?? rawSource.field).trim();
     if (!dataSourceId || !fieldId) return [];
     const legacyOption = stringValue(rawSource.version).trim();
-    const transfer = repairLinkTransfer(rawSource.transfer);
+    const transfer = repairLinkTransfer(rawSource.transfer, dataSourceId);
     return [{
       id,
       type,
@@ -2844,17 +2867,37 @@ const migrateSourceTransferSymbols = (config: KpiPoolConfig): KpiPoolConfig => {
   return kpis.every((kpi, index) => kpi === config.kpis[index]) ? config : { ...config, kpis };
 };
 
-function migrateCountConditionFields(config: KpiPoolConfig): KpiPoolConfig {
+// Upgrade all three transfer locations before validating the fast path. Preserve unrelated
+// library entries and authored equations, including the older network and symbol migrations.
+function migrateTransferSelections(config: KpiPoolConfig): KpiPoolConfig {
   const kpis = config.kpis.map(kpi => {
-    const sources = kpi.sources.map(source => {
-      if (source.type !== 'dataField' || !source.transfer || !isPointCountOperator(source.transfer.operator)) return source;
-      const condition = source.transfer.condition;
-      if (condition === undefined || Array.isArray(condition?.fields)) return source;
-      return { ...source, transfer: { ...source.transfer, condition: repairCountCondition(condition) } };
-    });
-    return sources.every((source, i) => source === kpi.sources[i]) ? kpi : { ...kpi, sources };
+    const sources = kpi.sources.map(source => source.type === 'dataField' && source.transfer
+      ? { ...source, transfer: repairLinkTransfer(source.transfer, source.dataSourceId) } : source);
+    let spatialScales = kpi.spatialScales;
+    for (const scale of spatialScaleKeys) {
+      const settings = spatialScales[scale];
+      if (isRecord(settings.areaTransfer)) spatialScales = { ...spatialScales,
+        [scale]: { ...settings, areaTransfer: repairAreaTransfer(settings.areaTransfer) } };
+    }
+    const display = kpi.displayTransfer;
+    if (!display && spatialScales === kpi.spatialScales && sources.every((source, i) => source === kpi.sources[i])) return kpi;
+    return { ...kpi, sources, spatialScales, ...(isRecord(display) ? {
+      displayTransfer: { targetNetwork: display.targetNetwork, ...repairAreaTransfer(display) }
+    } : {}) };
   });
-  return kpis.every((kpi, i) => kpi === config.kpis[i]) ? config : { ...config, kpis };
+  return { ...config, kpis };
+}
+
+function reportTransferMigrationIssues(config: KpiPoolConfig, warnings: string[]) {
+  for (const kpi of config.kpis) {
+    for (const source of kpi.sources) {
+      if (source.type !== 'dataField' || !source.transfer) continue;
+      const issue = sourceTransferIssue(config, source);
+      if (issue) warnings.push(`${kpi.name} (${source.latex || source.fieldId}): ${issue}`);
+    }
+    const results = [kpi.displayTransfer, ...spatialScaleKeys.map(scale => kpi.spatialScales[scale].areaTransfer)];
+    if (results.some(t => t?.weight === null)) warnings.push(`${kpi.name}: a migrated result transfer needs a replacement weight.`);
+  }
 }
 
 export const repairConfig = (input: unknown): RepairResult => {
@@ -2877,13 +2920,14 @@ export const repairConfig = (input: unknown): RepairResult => {
   const compatibleUpgrade = inputSchemaVersion >= 58 && inputSchemaVersion < CURRENT_SCHEMA_VERSION && isRecord(migratedInput);
   const candidate = compatibleUpgrade ? { ...migratedInput, schemaVersion: CURRENT_SCHEMA_VERSION } : migratedInput;
   let current = isCurrentKpiPoolConfig(candidate) ? candidate : undefined;
-  if (current && compatibleUpgrade) current = migrateCountConditionFields(current);
+  if (current && compatibleUpgrade) current = migrateTransferSelections(current);
   if (current && kpiPoolConfigSchema.safeParse(current).success && reconcileFieldSources(current) === current.dataSources) {
     const migrated = inputSchemaVersion < LINK_NETWORK_SCHEMA_VERSION ? migrateLinkNetworks(current) : current;
     const kpis = migrated.kpis.map((kpi) => reconcileKpiScenarios(migrated, kpi));
     const config = kpis.every((kpi, index) => kpi === migrated.kpis[index]) ? migrated : { ...migrated, kpis };
     const warnings = compatibleUpgrade ? [`Upgraded schema version ${inputSchemaVersion} to ${CURRENT_SCHEMA_VERSION}.`] : [];
     const reconciled = reconcileLinkTransfers(config, warnings);
+    if (compatibleUpgrade) reportTransferMigrationIssues(reconciled, warnings);
     return { config: inputSchemaVersion < TRANSFER_EQUATIONS_SCHEMA_VERSION ? migrateSourceTransferSymbols(reconciled) : reconciled, warnings };
   }
 
@@ -3184,6 +3228,7 @@ export const repairConfig = (input: unknown): RepairResult => {
   const linkConfig = reconcileLinkTransfers(needsLinkMigration ? migrateLinkNetworks(repaired) : repaired, warnings);
   const needsSymbolMigration = !Number.isFinite(inputSchemaVersion) || inputSchemaVersion < TRANSFER_EQUATIONS_SCHEMA_VERSION;
   const reconciled = needsSymbolMigration ? migrateSourceTransferSymbols(linkConfig) : linkConfig;
+  if (!Number.isFinite(inputSchemaVersion) || inputSchemaVersion < CURRENT_SCHEMA_VERSION) reportTransferMigrationIssues(reconciled, warnings);
   const parsed = kpiPoolConfigSchema.safeParse(reconciled);
   if (!parsed.success) {
     warnings.push('The repaired configuration still had validation issues; preserved the repaired data for review.');

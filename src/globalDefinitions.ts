@@ -1,6 +1,6 @@
 import { spatialScaleDefinitionKeys, type KpiPoolConfig, type SpatialScaleDefinitions } from './types.js';
 
-const latexKeys = new Set(['latex', 'LaTeX', 'scenarioBaseLatex', 'preferredLatex', 'formula', 'aggregationFormula',
+const latexKeys = new Set(['alias', 'latex', 'LaTeX', 'scenarioBaseLatex', 'preferredLatex', 'formula', 'aggregationFormula',
   'inputLatex', 'resultLatex', 'postExpression', 'leftExpression', 'rightExpression', 'expression', 'term', 'Term', 'representation']);
 const proseKeys = new Set(['overview', 'formulaComment', 'generalExplanation', 'explanation', 'meaning', 'details', 'note', 'text', 'description', 'aggregationMethod']);
 const escapePattern = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -61,6 +61,7 @@ export const alignGlobalDefinitions = (config: KpiPoolConfig, definitions: Spati
   const visit = (value: unknown, key = ''): unknown => {
     if (typeof value === 'string') return replaceValue(key, value, replace, units);
     if (!value || typeof value !== 'object' || key === 'spatialScaleDefinitions' || key === 'logic') return value;
+    if (key === 'filter' && 'syntax' in value && value.syntax === 'sql') return value;
     let changed = false;
     const entries = Object.entries(value).map(([name, child]) => {
       const next = visit(child, Array.isArray(value) ? key : name);
@@ -87,6 +88,7 @@ export const rewriteGlobalNotation = async (
     if (typeof value === 'string') return replaceValue(key, value, replace, units);
     if (!value || typeof value !== 'object') return value;
     if (key === 'spatialScaleDefinitions' || key === 'logic') return value;
+    if (key === 'filter' && 'syntax' in value && value.syntax === 'sql') return value;
     let changed = false;
     const result: Record<string, unknown> | unknown[] = Array.isArray(value) ? [] : {};
     for (const [name, child] of Object.entries(value)) {

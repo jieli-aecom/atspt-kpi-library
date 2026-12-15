@@ -128,7 +128,7 @@ When introducing a future schema:
 
 ## Config shape
 
-- `schemaVersion`: currently `60`
+- `schemaVersion`: currently `67`
 - `title`: library title
 - `updatedAt`: ISO timestamp written by the server or during HTML export
 - `enums`: prerequisite module, user group, previous application, federal requirement, performance area, and group-owned domain definitions
@@ -142,11 +142,29 @@ See [`src/types.ts`](src/types.ts) for the complete current model.
 
 ## Systematic JSON export
 
-**Export as JSON** downloads the KPIs in the current filtered and sorted view. The report includes source fields, formulas, spatial scales, use-case assignments, and configured transfers. Its domain definitions include the four Link networks and all 28 transfer operators.
+**Export as JSON** downloads the KPIs in the current filtered and sorted view. The report includes source fields, formulas, spatial scales, use-case assignments, and configured transfers. Each completed transfer has a `call` with named layer, operator, source, and optional arguments. These are design-time references to fields and KPI equations. Upload IDs, actual source values, and per-target weight maps are supplied at execution time outside the library.
 
-In **KPI sources**, choose **Conflate source** on a Link or Point field to select a target network and an operator. Weighted operators also use a field from the same table. In **Spatial Scales**, choose the network for a basic Link KPI. A new non-OSM Link KPI needs an OSM display operator before saving. Its weight can come from a table on the base network or from the left-hand side of a KPI equation. Table fields used for either weight appear among the KPI’s sources.
+### Data transfers
 
-Schema 60 also lets a Link-based KPI use an **L2A operator** for each applicable non-basic scale. The target is the selected scale. The operator uses the calculated KPI value on its base network, including when that network is OSM. A weighted operator takes a field from the base network or a named output from a KPI equation. Switch back to **Equation** to restore the scale’s saved formula.
+In **KPI sources**, choose **Conflate source** on a Link or Point field and choose a target network. In **Spatial Scales**, a new non-OSM basic Link KPI needs an OSM display operator. For other applicable scales, select **L2Z operator** to aggregate from the basic network, including OSM. Switching back to **Equation** restores the scale’s saved formula.
+
+| Operator | Calculation | Transfer types | Optional weights |
+| --- | --- | --- | --- |
+| Quantity | Sum | P2L, L2L, L2Z | Source and target |
+| Quality | Arithmetic mean | P2L, L2L, L2Z | Source |
+| Rate | Harmonic mean of positive values | L2L, L2Z | Source |
+| Category | Mode | P2L, L2L, L2Z | Source |
+| Minimum and Maximum | Lowest or highest value | P2L, L2L, L2Z | None |
+| Count | Count contributing records | P2L, L2L, L2Z | Source |
+
+Select **Weight**, **Filter**, **By**, or **Target weights** to add an optional argument. Select the same control again to remove it. All operators support Filter and By together or separately.
+
+- **Weight** uses a numeric field in the cited table. Display and zone transfers can use a numeric field on the basic network or a named KPI equation output.
+- **Filter** binds source fields to aliases in one SQL-like expression, for example `CrashSeverity = 'Fatal' AND Year >= 2020`. The library checks bindings and records the expression for downstream use.
+- **By** chooses one domain field on the source layer and produces a result per domain option. Referenced table fields contribute to KPI readiness and dependency tracking.
+- **Target weights** identifies the numeric field on the target layer that supplies positive share weights for Quantity.
+
+Schema 67 converts L2A to L2Z, SUM to Quantity, AVG to Quality, INVAVG to Rate, CAT to Category, and MIN/MAX to Minimum/Maximum. Weighted variants retain their field or equation weight. Point Count By becomes Count with By. Existing IF expressions keep their LaTeX and aliases. An incomplete weight, a missing field, or multiple legacy grouping fields require review before saving. The editor preserves the previous groupings until the author chooses a single domain field or removes By.
 
 ## Excel export
 
@@ -155,6 +173,6 @@ per user-group/use-case assignment with the KPI name, overview description, note
 the performance areas scoped to that use case. Common Markdown decorations in a note are converted to readable plain
 text. User-group, use-case, performance-area, and note-presence filters also narrow the exported rows.
 
-In **Export Excel**, select **Source Conflations** to list each cited field’s transfer, one call per line. **Display Conflation** lists the OSM display transfer followed by each configured link-to-area call. Each call identifies its target, source, value, and any weight. Both columns start unchecked and have blank cells where no transfer is configured.
+In **Export Excel**, select **Source Conflations** to list each cited field’s transfer, one call per line. **Display Conflation** lists the OSM display transfer followed by each configured line-to-zone call. Each call identifies the layers, source value, and any weights, filter bindings, and grouping field. Both columns start unchecked and have blank cells where no transfer is configured.
 
 Scenario tags, scenario-dependent sources, and schema 45 migration behavior are documented in [docs/SCENARIOS.md](docs/SCENARIOS.md).

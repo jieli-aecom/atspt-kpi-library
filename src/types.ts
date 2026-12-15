@@ -26,37 +26,34 @@ export type SpatialUnit = string;
 export const isSpatialUnit = (value: unknown): value is SpatialUnit =>
   typeof value === 'string';
 
-export const CURRENT_SCHEMA_VERSION = 66 as const;
+export const CURRENT_SCHEMA_VERSION = 67 as const;
 
 export const linkNetworks = ['TDM', 'TMC', 'Rhino', 'OSM'] as const;
 export type LinkNetwork = typeof linkNetworks[number];
 
-type TransferStatistic = 'SUM' | 'MIN' | 'MAX' | 'AVG' | 'CAT' | 'SUMW' | 'AVGW' | 'CATW';
-export type TransferOperatorId = `${'P2L' | 'L2L' | 'L2A'}_${TransferStatistic}` |
-  `${'L2L' | 'L2A'}_${'INVAVG' | 'INVAVGW'}` | 'P2L_COUNT' | 'P2L_COUNTBY';
-export type TransferWeight =
-  | { type: 'dataField'; dataSourceId: string; fieldId: string }
-  | { type: 'equation'; leftExpression: string };
-export type CountConditionField = { fieldId: string; latex: string };
-export type CountCondition = { fields: CountConditionField[]; expression: string };
-export type CountConditionArgumentField = {
-  field: Extract<TransferWeight, { type: 'dataField' }>;
-  latex: string;
+type TransferStatistic = 'QUANTITY' | 'QUALITY' | 'MINIMUM' | 'MAXIMUM' | 'CATEGORY' | 'COUNT';
+export type TransferOperatorId = `${'P2L' | 'L2L' | 'L2Z'}_${TransferStatistic}` | `${'L2L' | 'L2Z'}_RATE`;
+export type TransferField = { type: 'dataField'; dataSourceId: string; fieldId: string };
+export type TransferWeight = TransferField | { type: 'equation'; leftExpression: string };
+export type TransferFilterField = { field: TransferField; alias: string };
+export type TransferFilter = {
+  syntax: 'sql' | 'latex';
+  fields: TransferFilterField[];
+  expression: string;
 };
-export type CountConditionArgument = { type: 'if'; expression: string } &
-  (CountConditionArgumentField | { fields: CountConditionArgumentField[] });
 
-/** The owning citation or KPI supplies the source layer and value. */
-export type LinkTransfer = {
-  targetNetwork: LinkNetwork;
-  resultLatex?: string;
+/** Omitted options are disabled. Null weights and empty By lists are unfinished choices.
+ * Multiple By fields can be retained from a legacy Count By until the author selects one. */
+export type TransferSelection = {
   operator?: TransferOperatorId;
-  weight?: TransferWeight;
-  groupByFieldIds?: string[];
-  condition?: CountCondition;
+  resultLatex?: string;
+  weight?: TransferWeight | null;
+  targetWeights?: TransferField | null;
+  filter?: TransferFilter;
+  by?: TransferField[];
 };
-/** Existing configurations may explicitly identify the basic link network. */
-export type ResultLinkTransfer = Omit<LinkTransfer, 'groupByFieldIds' | 'condition'> & { sourceNetwork?: LinkNetwork; inputLatex?: string; postExpression?: string };
+export type LinkTransfer = TransferSelection & { targetNetwork: LinkNetwork };
+export type ResultLinkTransfer = LinkTransfer & { sourceNetwork?: LinkNetwork; inputLatex?: string; postExpression?: string };
 /** The selected aggregation scale supplies the target area layer. */
 export type AreaTransfer = Omit<ResultLinkTransfer, 'targetNetwork'>;
 

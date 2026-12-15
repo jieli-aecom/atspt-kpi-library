@@ -17,15 +17,15 @@ function fixture() {
 
 test('only a completed L2L citation has two formula inputs', () => {
   const { config, source } = fixture();
-  const transfer = { targetNetwork: 'Rhino', operator: 'L2L_SUM' } as const;
+  const transfer = { targetNetwork: 'Rhino', operator: 'L2L_QUANTITY' } as const;
   assert.deepEqual(citationFormulaOptions(config, { ...source, transfer }), [
     { latex: 'v', role: 'Original', network: 'TMC' },
     { latex: String.raw`{v}_{\mathrm{Rhino}}`, role: 'Conflated', network: 'Rhino' }
   ]);
   assert.equal(sourceTransferSymbols(config, { ...source, fieldId: 'missing', transfer }), undefined);
-  assert.equal(sourceTransferSymbols(config, { ...source, transfer: { ...transfer, operator: 'L2L_AVGW' } }), undefined);
+  assert.equal(sourceTransferSymbols(config, { ...source, transfer: { ...transfer, operator: 'L2L_QUALITY', weight: null } }), undefined);
   config.dataSources[0].spatialUnit = 'Point';
-  assert.deepEqual(citationFormulaOptions(config, { ...source, transfer: { ...transfer, operator: 'P2L_SUM' } }), [{ latex: 'v' }]);
+  assert.deepEqual(citationFormulaOptions(config, { ...source, transfer: { ...transfer, operator: 'P2L_QUANTITY' } }), [{ latex: 'v' }]);
 });
 
 test('generated names preserve indices, avoid reserved names and keep authored scenario variants independent', () => {
@@ -35,20 +35,20 @@ test('generated names preserve indices, avoid reserved names and keep authored s
   }
   const candidate = networkQualifiedLatex('v', 'Rhino');
   kpi.displayTransfer = { targetNetwork: 'OSM', resultLatex: candidate };
-  const transfer = { targetNetwork: 'Rhino', operator: 'L2L_SUM' } as const;
+  const transfer = { targetNetwork: 'Rhino', operator: 'L2L_QUANTITY' } as const;
   const [value] = updateSourceTransfer(config, kpi, source, transfer) as KpiDataFieldSource[];
   assert.equal(value.latex, 'v');
   assert.equal(value.transfer?.resultLatex, `{${candidate}}^{(2)}`);
   const first = { ...source, scenarioSlot: 0 as const, transfer: { ...transfer, resultLatex: 'BeforeValue' } };
   const second = { ...first, id: 's2', scenarioSlot: 1 as const, transfer: { ...transfer, resultLatex: 'AfterValue' } };
-  const variants = updateSourceTransfer(config, { ...kpi, sources: [first, second] }, first, { ...first.transfer, operator: 'L2L_MAX' }) as KpiDataFieldSource[];
+  const variants = updateSourceTransfer(config, { ...kpi, sources: [first, second] }, first, { ...first.transfer, operator: 'L2L_MAXIMUM' }) as KpiDataFieldSource[];
   assert.deepEqual(variants.map(v => v.transfer?.resultLatex), ['BeforeValue', 'AfterValue']);
-  assert.ok(variants.every(v => v.transfer?.operator === 'L2L_MAX'));
+  assert.ok(variants.every(v => v.transfer?.operator === 'L2L_MAXIMUM'));
 });
 
 test('scenario changes update original and conflated references, including optional downstream equations', () => {
   const { config, kpi, source } = fixture();
-  const transfer = { targetNetwork: 'Rhino', operator: 'L2L_SUM', resultLatex: 'q_{Link}' } as const;
+  const transfer = { targetNetwork: 'Rhino', operator: 'L2L_QUANTITY', resultLatex: 'q_{Link}' } as const;
   const paired = reconcileKpiScenarios(config, { ...kpi, scenarioType: 'Inter-Scenario', scenarioNames: ['Before', 'After'], sources: [{ ...source, transfer }] });
   const fields = paired.sources as KpiDataFieldSource[];
   assert.deepEqual(fields.map(f => f.transfer?.resultLatex), ['q_{Link, Before}', 'q_{Link, After}']);
@@ -68,7 +68,7 @@ test('scenario changes update original and conflated references, including optio
 
 test('renaming an original symbol protects longer independently defined transfer and equation names', () => {
   const { kpi, source } = fixture();
-  source.transfer = { targetNetwork: 'Rhino', operator: 'L2L_SUM', resultLatex: '{v}_{T}' };
+  source.transfer = { targetNetwork: 'Rhino', operator: 'L2L_QUANTITY', resultLatex: '{v}_{T}' };
   kpi.displayTransfer = { targetNetwork: 'OSM', resultLatex: 'v_{OSM}' };
   kpi.spatialScales.taz.areaTransfer = { resultLatex: 'v_{A}' };
   kpi.description.formulas = [{ name: '', items: [{ formula: 'v_{D} = v', tag: 'D', leftExpression: 'v_{D}', rightExpression: 'v', generalExplanation: '', terms: [] }] }];

@@ -4,7 +4,7 @@ import { createBlankConfig, createBlankKpi, prepareForExport, repairConfig } fro
 import { applyConfigDeletions, mergeConcurrentConfig } from '../src/configMerge.ts';
 import { linkConfigurationIssue } from '../src/linkConfigurationIssue.ts';
 import {
-  areaTransferCall, areaTransferIssue, countByDomainFields, countConditionArgumentFields, createTransferCall, displayTransferCall, displayTransferIssue, reconcileLinkTransfers,
+  areaTransferCall, areaTransferIssue, createTransferCall, displayTransferCall, displayTransferIssue, reconcileLinkTransfers,
   defaultTransferInputLatex, resolveTransferInput, resultTransferNetwork, sourceSpatialLabel, sourceTransferCall, sourceTransferIssue,
   supportsAreaTransfer, transferInputOptions, transferOperators, withBasicLinkNetwork, mapTransferExpressions
 } from '../src/linkTransfers.ts';
@@ -35,276 +35,198 @@ const fixture = () => {
   return { config, kpi, value };
 };
 
-test('the catalog includes the 28 deck endpoints and the two point-to-link counts with ordered arguments', () => {
-  const common = ['SUM', 'AVG', 'MIN', 'MAX', 'CAT', 'SUMW', 'AVGW', 'CATW'];
-  for (const group of ['P2L', 'L2L', 'L2A'] as const) {
-    const operators = transferOperators.filter(operator => operator.group === group);
-    const expected = group === 'P2L' ? [...common, 'COUNT', 'COUNTBY'] : [...common, 'INVAVG', 'INVAVGW'];
-    assert.deepEqual(operators.map(op => op.id).sort(), expected.map(stat => group + '_' + stat).sort());
+const ref = (dataSourceId: string, fieldId: string) => ({ type: 'dataField' as const, dataSourceId, fieldId });
+const predicate = (table: string) => ({
+  syntax: 'sql' as const, fields: [{ field: ref(table, 'v'), alias: 'x' }, { field: ref(table, 'w'), alias: 'y' }], expression: 'x > y'
+});
+
+test('all 20 operator choices support Filter and By, with Rate limited to lines and share weights to Quantity', () => {
+  for (const group of ['P2L', 'L2L', 'L2Z'] as const) {
+    const operators = transferOperators.filter(op => op.group === group);
+    const labels = ['Quantity', 'Quality', ...(group === 'P2L' ? [] : ['Rate']), 'Category', 'Minimum', 'Maximum', 'Count'];
+    assert.deepEqual(operators.map(op => op.label), labels);
     for (const op of operators) {
-      assert.equal(op.requiresWeight, op.id.endsWith('W'));
-      assert.deepEqual(op.optionalParameters, op.id === 'P2L_COUNT' || op.id === 'P2L_COUNTBY' ? ['IF'] : undefined);
-      const fourth = op.requiresWeight ? ['W'] : op.id === 'P2L_COUNTBY' ? ['G'] : [];
-      assert.deepEqual(op.parameters, [group === 'L2A' ? 'A' : 'T', group === 'P2L' ? 'P' : 'S', 'V', ...fourth]);
+      const optional = ['filter', 'by'];
+      if (op.label === 'Quantity') optional.unshift('target_weights');
+      if (!['Minimum', 'Maximum'].includes(op.label)) optional.unshift('weight');
+      assert.deepEqual(op.optionalParameters, optional);
+      assert.equal(op.id, group + '_' + op.label.toUpperCase());
+      const source = group === 'P2L' ? 'points' : 'Rhino';
+      const target = group === 'L2Z' ? 'taz' : 'OSM';
+      const value = ref('points', 'v');
+      const weight = ref('points', 'w');
+      const by = ref('points', 'group');
+      const filter = predicate('points');
+      const base = { transfer_type: group, operator: op.label, source_layer: source, target_layer: target, source: value };
+      assert.deepEqual(createTransferCall(op.id, target, source, value), base);
+      assert.deepEqual(createTransferCall(op.id, target, source, value, { filter }), { ...base, filter });
+      assert.deepEqual(createTransferCall(op.id, target, source, value, { by: [by] }), { ...base, by });
+      assert.deepEqual(createTransferCall(op.id, target, source, value, { weight, filter, by: [by] }),
+        optional.includes('weight') ? { ...base, weight, filter, by } : undefined);
+      assert.equal(createTransferCall(op.id, target, source, value, { by: [ref('other', 'v')] }), undefined);
     }
   }
 });
 
-test('point-to-link count validates and round-trips with target, point layer, and value field', () => {
+test('source, display and zone Count bind options together and validate their own source layers', () => {
   const { config, kpi, value } = fixture();
-  const points = config.dataSources[1];
-  const point = citation(points, { targetNetwork: 'OSM', operator: 'P2L_COUNT' });
-  kpi.sources = [point];
-  assert.equal(transferOperators.find(op => op.id === 'P2L_COUNT')?.label, 'Count');
-  assert.equal(sourceTransferIssue(config, point), undefined);
-  assert.equal(sourceTransferCall(config, citation(value, point.transfer)), undefined);
-
-  const saved = repairConfig(JSON.parse(JSON.stringify(prepareForExport(config)))).config;
-  const source = saved.kpis[0].sources[0];
-  assert.equal(source.type, 'dataField');
-  assert.deepEqual(source.transfer, point.transfer);
-  assert.deepEqual(sourceTransferCall(saved, source), {
-    operator: 'P2L_COUNT', arguments: ['OSM', points.id, { type: 'dataField', dataSourceId: points.id, fieldId: point.fieldId }]
-  });
-});
-
-test('link-to-area endpoints bind an area identifier and use the same weight rules as the network editors', () => {
-  const value = { type: 'dataField' as const, dataSourceId: 'rhino-traffic', fieldId: 'speed' };
-  const weight = { ...value, fieldId: 'volumes' };
-  assert.equal(createTransferCall('L2A_AVGW', 'counties', 'Rhino', value), undefined);
-  assert.deepEqual(createTransferCall('L2A_AVGW', 'counties', 'Rhino', value, weight)?.arguments, ['counties', 'Rhino', value, weight]);
-  assert.deepEqual(createTransferCall('L2A_MIN', 'counties', 'Rhino', value)?.arguments, ['counties', 'Rhino', value]);
-});
-
-test('Count By binds one or more ordered value-domain fields from the same point table and survives export', () => {
-  const { config, kpi } = fixture();
-  const points = config.dataSources[1];
-  config.valueEnums = [{ id: 'modes', name: 'Travel modes', options: ['Car', 'Bus'] }];
-  points.fields.push(
-    { ...field('mode'), dataType: 'enum', enumId: 'modes', options: ['Car', 'Bus'] },
-    { ...field('causes'), dataType: 'collection', collectionItemType: 'enum', options: ['Traffic', 'Weather'] }
-  );
-  const transfer: LinkTransfer = { operator: 'P2L_COUNTBY', targetNetwork: 'OSM', groupByFieldIds: ['causes', 'mode'] };
-  const src = citation(points, transfer);
-  kpi.sources = [src];
-  kpi.linkNetwork = 'OSM';
-  assert.equal(sourceTransferIssue(config, src), undefined);
+  const point = config.dataSources[1];
+  for (const t of [value, point]) t.fields.push({ ...field('mode'), dataType: 'enum', options: ['Bus', 'Car'] });
+  const options = (table: DataSource) => ({ weight: ref(table.id, 'w'), filter: predicate(table.id), by: [ref(table.id, 'mode')] });
+  const points = citation(point, { targetNetwork: 'OSM', operator: 'P2L_COUNT', ...options(point) });
+  const lines = citation(value, { targetNetwork: 'TDM', operator: 'L2L_COUNT', ...options(value), resultLatex: 'v_T' });
+  kpi.sources = [points, lines];
+  kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_COUNT', ...options(value) };
+  kpi.spatialScales.taz = { ...kpi.spatialScales.taz, applicable: true, areaTransfer: { operator: 'L2Z_COUNT', ...options(value) } };
   assert.equal(linkConfigurationIssue(config), undefined);
-  assert.deepEqual(countByDomainFields(points, transfer).map(field => field.name), ['causes', 'mode']);
-  const bound = (fieldId: string) => ({ type: 'dataField' as const, dataSourceId: points.id, fieldId });
-  const expected = { operator: 'P2L_COUNTBY', arguments: ['OSM', points.id, bound('v'), [bound('causes'), bound('mode')]] };
-  assert.deepEqual(sourceTransferCall(config, src), expected);
-  assert.equal(createTransferCall('P2L_COUNTBY', 'OSM', points.id, bound('v')), undefined);
-  assert.equal(createTransferCall('P2L_COUNTBY', 'OSM', points.id, bound('v'), [{ ...bound('mode'), dataSourceId: 'other' }]), undefined);
-  const roundTrip = repairConfig(JSON.parse(JSON.stringify(prepareForExport(config)))).config;
-  const source = roundTrip.kpis[0].sources[0];
-  assert.equal(source.type, 'dataField');
-  assert.deepEqual(source.transfer, transfer);
-  assert.deepEqual(sourceTransferCall(roundTrip, source), expected);
-  const repaired = repairConfig({ ...config, kpis: [{ ...kpi, status: 'invalid' }] }).config.kpis[0].sources[0];
-  assert.equal(repaired.type, 'dataField');
-  assert.deepEqual(repaired.transfer, transfer);
-  transfer.groupByFieldIds = ['mode'];
-  assert.deepEqual(sourceTransferCall(config, src)?.arguments[3], [bound('mode')]);
+  const saved = repairConfig(JSON.parse(JSON.stringify(prepareForExport(config)))).config;
+  const metric = saved.kpis[0];
+  const calls = [...metric.sources.map(s => sourceTransferCall(saved, s as KpiDataFieldSource)), displayTransferCall(saved, metric), areaTransferCall(saved, metric, 'taz')];
+  assert.deepEqual(calls.map(c => c?.transfer_type), ['P2L', 'L2L', 'L2L', 'L2Z']);
+  calls.forEach((call, index) => {
+    const table = index ? value : point;
+    assert.equal(call?.operator, 'Count');
+    assert.deepEqual(call?.weight, ref(table.id, 'w'));
+    assert.deepEqual(call?.by, ref(table.id, 'mode'));
+    assert.deepEqual(call?.filter, predicate(table.id));
+  });
+  points.transfer!.by = options(value).by;
+  assert.match(sourceTransferIssue(config, points)!, /domain/);
+  kpi.displayTransfer.filter = predicate('speeds');
+  assert.match(displayTransferIssue(config, kpi)!, /filter/);
+  kpi.spatialScales.taz.areaTransfer!.by = options(point).by;
+  assert.match(areaTransferIssue(config, kpi, 'taz')!, /domain/);
+  assert.equal(areaTransferCall(config, kpi, 'taz'), undefined);
 });
 
-test('Count By reconciles deleted or retyped grouping fields, removes duplicates and blocks an empty selection', () => {
-  const { config, kpi, value } = fixture();
-  const points = config.dataSources[1];
-  points.fields.push({ ...field('role'), dataType: 'enum', options: ['Driver', 'Rider'] });
-  value.fields.push({ ...field('elsewhere'), dataType: 'enum', options: ['A', 'B'] });
-  const transfer: LinkTransfer = {
-    operator: 'P2L_COUNTBY', targetNetwork: 'TDM', groupByFieldIds: ['missing', 'elsewhere', 'role', 'v', 'role']
-  };
-  const src = citation(points, transfer);
-  kpi.sources = [src];
-  kpi.linkNetwork = 'OSM';
-  assert.match(sourceTransferIssue(config, src)!, /value-domain/);
-  assert.match(linkConfigurationIssue(config)!, /Count By/);
+test('non-numeric sources allow Category and Count, and weights must be numeric', () => {
+  const { config, value } = fixture();
+  value.fields[0].dataType = 'enum';
+  const src = citation(value, { targetNetwork: 'OSM', operator: 'L2L_RATE' });
+  assert.match(sourceTransferIssue(config, src)!, /numeric/);
   assert.equal(sourceTransferCall(config, src), undefined);
-  assert.equal(sourceTransferCall(config, citation(value, transfer)), undefined);
-  const reconciled = reconcileLinkTransfers(config);
-  const kept = reconciled.kpis[0].sources[0] as KpiDataFieldSource;
-  assert.deepEqual(kept.transfer?.groupByFieldIds, ['role']);
-  assert.equal(linkConfigurationIssue(reconciled), undefined);
-  points.fields[2] = { ...points.fields[2], dataType: 'collection', collectionItemType: 'text' };
-  const incomplete = reconcileLinkTransfers(reconciled);
-  const pending = incomplete.kpis[0].sources[0] as KpiDataFieldSource;
-  assert.deepEqual(pending.transfer, { operator: 'P2L_COUNTBY', targetNetwork: 'TDM' });
-  assert.match(linkConfigurationIssue(incomplete)!, /Count By/);
-  assert.equal(sourceTransferCall(incomplete, pending), undefined);
-  transfer.operator = 'P2L_COUNT';
-  const plain = reconcileLinkTransfers(config).kpis[0].sources[0] as KpiDataFieldSource;
-  assert.equal(plain.transfer?.groupByFieldIds, undefined);
+  for (const operator of ['L2L_COUNT', 'L2L_CATEGORY'] as const) {
+    src.transfer = { targetNetwork: 'OSM', operator };
+    assert.equal(sourceTransferIssue(config, src), undefined);
+    src.transfer.weight = ref(value.id, 'v');
+    assert.match(sourceTransferIssue(config, src)!, /weight/);
+  }
 });
 
-test('both point counts append the authored IF after required arguments and retain unconditional signatures', () => {
-  const { config, kpi } = fixture();
-  const points = config.dataSources[1];
-  points.fields.push({ ...field('mode'), dataType: 'enum', options: ['Bus', 'Car'] });
-  kpi.linkNetwork = 'OSM';
-  const ref = (fieldId: string) => ({ type: 'dataField' as const, dataSourceId: points.id, fieldId });
-  for (const operator of ['P2L_COUNT', 'P2L_COUNTBY'] as const) {
-    const transfer: LinkTransfer = { operator, targetNetwork: 'OSM', ...(operator === 'P2L_COUNTBY' ? { groupByFieldIds: ['mode'] } : {}) };
-    const src = citation(points, transfer);
-    kpi.sources = [src];
-    const required = ['OSM', points.id, ref('v'), ...(operator === 'P2L_COUNTBY' ? [[ref('mode')]] : [])];
-    assert.deepEqual(sourceTransferCall(config, src)?.arguments, required);
-    for (const fieldId of [src.fieldId, 'w']) {
-      const latex = ' x_{t} ';
-      const condition = { fields: [{ fieldId, latex }], expression: ' x_{t} > 10 ' };
-      transfer.condition = condition;
-      assert.equal(linkConfigurationIssue(config), undefined);
-      const expected = [...required, { type: 'if', field: ref(fieldId), latex, expression: condition.expression }];
-      assert.deepEqual(sourceTransferCall(config, src)?.arguments, expected);
-      const saved = repairConfig(JSON.parse(JSON.stringify(prepareForExport(config)))).config;
-      const reloaded = saved.kpis[0].sources[0] as KpiDataFieldSource;
-      assert.deepEqual(reloaded.transfer?.condition, condition);
-      assert.deepEqual(sourceTransferCall(saved, reloaded)?.arguments, expected);
+test('Quantity binds a numeric share field on the target layer independently of the source weight', () => {
+  const { config, value, kpi } = fixture();
+  const zones = table('zones', 'TAZ');
+  config.dataSources.push(zones);
+  const targetWeights = ref(zones.id, 'v');
+  kpi.spatialScales.taz = { ...kpi.spatialScales.taz, applicable: true, areaTransfer: { operator: 'L2Z_QUANTITY', targetWeights } };
+  assert.deepEqual(areaTransferCall(config, kpi, 'taz')?.target_weights, targetWeights);
+  const src = citation(value, { operator: 'L2L_QUANTITY', targetNetwork: 'TMC', targetWeights: ref('speeds', 'w') });
+  assert.deepEqual(sourceTransferCall(config, src)?.target_weights, ref('speeds', 'w'));
+  src.transfer!.targetNetwork = 'OSM';
+  assert.match(sourceTransferIssue(config, src)!, /target/);
+  kpi.spatialScales.taz.areaTransfer!.operator = 'L2Z_COUNT';
+  assert.equal(areaTransferCall(config, kpi, 'taz'), undefined);
+});
+
+test('v66 weighted and ordinary operators migrate in each location on both import paths', () => {
+  const { config, kpi, value } = fixture();
+  const weight = ref(value.id, 'w');
+  const result = { inputLatex: 'v', resultLatex: 'r', postExpression: '2 r' };
+  const mapping = { SUM: 'QUANTITY', AVG: 'QUALITY', INVAVG: 'RATE', CAT: 'CATEGORY', MIN: 'MINIMUM', MAX: 'MAXIMUM',
+    SUMW: 'QUANTITY', AVGW: 'QUALITY', INVAVGW: 'RATE', CATW: 'CATEGORY' };
+  for (const [old, next] of Object.entries(mapping)) {
+    const options = old.endsWith('W') ? { weight } : {};
+    const area = { ...result, operator: 'L2A_' + old, ...options };
+    const display = { ...result, operator: 'L2L_' + old, targetNetwork: 'OSM', ...options };
+    const source = { ...citation(value), transfer: { targetNetwork: 'TDM', operator: 'L2L_' + old, ...options, resultLatex: 'v_t' } };
+    const point = config.dataSources[1];
+    const pointOptions = old.endsWith('W') ? { weight: ref(point.id, 'w') } : {};
+    const sources = [source, ...(!old.startsWith('INV') ? [{ ...citation(point), transfer: { targetNetwork: 'OSM', operator: 'P2L_' + old, ...pointOptions } }] : [])];
+    for (const status of [kpi.status, 'invalid']) {
+      const input = { ...config, schemaVersion: 66, kpis: [{ ...kpi, status, sources, displayTransfer: display,
+        spatialScales: { ...kpi.spatialScales, taz: { ...kpi.spatialScales.taz, applicable: true, areaTransfer: area } } }] };
+      const saved = repairConfig(input).config;
+      const metric = saved.kpis[0];
+      assert.deepEqual(metric.displayTransfer, { ...display, operator: 'L2L_' + next });
+      assert.deepEqual(metric.spatialScales.taz.areaTransfer, { ...area, operator: 'L2Z_' + next });
+      assert.deepEqual((metric.sources[0] as KpiDataFieldSource).transfer, { ...source.transfer, operator: 'L2L_' + next });
+      if (sources.length === 2) assert.deepEqual((metric.sources[1] as KpiDataFieldSource).transfer, { ...sources[1].transfer, operator: 'P2L_' + next });
+      assert.deepEqual(repairConfig(saved).config, saved);
     }
   }
 });
 
-test('enabled IF drafts block saves and stay enabled after malformed import, missing fields, or reload', () => {
+test('migration retains singleton and multi-field IF expressions and flags ambiguous or incomplete Count By and weights', () => {
   const { config, kpi } = fixture();
   const points = config.dataSources[1];
-  const transfer: LinkTransfer = { operator: 'P2L_COUNT', targetNetwork: 'TMC' };
-  const src = citation(points, transfer);
-  kpi.sources = [src];
-  kpi.linkNetwork = 'OSM';
-  transfer.condition = { fields: [{ fieldId: '', latex: '' }], expression: '' };
-  assert.match(linkConfigurationIssue(config)!, /field.*IF/i);
-  assert.equal(sourceTransferCall(config, src), undefined);
-  transfer.condition = { fields: [{ fieldId: 'w', latex: ' ' }], expression: 'x>1' };
-  assert.match(linkConfigurationIssue(config)!, /symbol.*IF/i);
-  transfer.condition = { fields: [{ fieldId: 'w', latex: 'x' }], expression: '  ' };
-  assert.match(linkConfigurationIssue(config)!, /IF.*expression/i);
-  transfer.condition.expression = 'x>1';
-  points.fields = points.fields.filter(f => f.id !== 'w');
-  assert.match(linkConfigurationIssue(config)!, /field.*IF/i);
-  const saved = repairConfig(JSON.parse(JSON.stringify(prepareForExport(config)))).config;
-  const pending = saved.kpis[0].sources[0] as KpiDataFieldSource;
-  assert.deepEqual(pending.transfer?.condition, { fields: [{ fieldId: '', latex: 'x' }], expression: 'x>1' });
-  assert.equal(sourceTransferCall(saved, pending), undefined);
-  assert.match(linkConfigurationIssue(saved)!, /IF/);
-  for (const rawCondition of [null, { expression: 'x>2' }]) {
-    const imported = repairConfig({ ...config, kpis: [{ ...kpi, sources: [{ ...src, transfer: { ...transfer, condition: rawCondition } }] }] }).config;
-    const importedSource = imported.kpis[0].sources[0] as KpiDataFieldSource;
-    assert.deepEqual(importedSource.transfer?.condition, { fields: [{ fieldId: '', latex: '' }], expression: rawCondition?.expression ?? '' });
-    assert.equal(sourceTransferCall(imported, importedSource), undefined);
-    assert.match(linkConfigurationIssue(imported)!, /IF/);
-  }
-});
-
-test('only point count citations retain IF conditions, and upgrading an unconditional v64 count preserves its call', () => {
-  const { config, kpi } = fixture();
-  const condition = { fields: [{ fieldId: 'v', latex: 'n' }], expression: 'n>0' };
-  kpi.sources = [citation(config.dataSources[1], { targetNetwork: 'TDM', operator: 'P2L_SUM', condition })];
-  kpi.displayTransfer = Object.assign({ targetNetwork: 'OSM' as const, operator: 'L2L_AVG' as const }, { condition });
-  kpi.spatialScales.region = { ...kpi.spatialScales.region, applicable: true,
-    areaTransfer: Object.assign({ operator: 'L2A_MIN' as const }, { condition }) };
-  const clean = repairConfig(config).config.kpis[0];
-  assert.ok(!('condition' in (clean.sources[0] as KpiDataFieldSource).transfer!));
-  assert.ok(!('condition' in clean.displayTransfer!));
-  assert.ok(!('condition' in clean.spatialScales.region.areaTransfer!));
-  const src = citation(config.dataSources[1], { targetNetwork: 'TDM', operator: 'P2L_COUNT' });
-  kpi.sources = [src];
-  const old = { ...prepareForExport(config), schemaVersion: 64 };
-  const upgraded = repairConfig(old).config;
-  assert.deepEqual(upgraded, { ...old, schemaVersion: CURRENT_SCHEMA_VERSION });
-  assert.deepEqual(sourceTransferCall(upgraded, upgraded.kpis[0].sources[0] as KpiDataFieldSource), sourceTransferCall(config, src));
-});
-
-test('both point counts bind an ordered list of IF fields to one expression and retain the singleton call format', () => {
-  const { config, kpi } = fixture();
-  const points = config.dataSources[1];
-  points.fields.push({ ...field('mode'), dataType: 'enum', options: ['Bus', 'Car'] });
-  kpi.linkNetwork = 'OSM';
-  const ref = (fieldId: string) => ({ type: 'dataField' as const, dataSourceId: points.id, fieldId });
-  const fields = [{ fieldId: 'w', latex: ' x ' }, { fieldId: 'v', latex: 'y' }];
-  const expression = ' x + y > 10 ';
-  for (const operator of ['P2L_COUNT', 'P2L_COUNTBY'] as const) {
-    const condition = { fields: [...fields], expression };
-    const transfer = { targetNetwork: 'TDM' as const, operator, condition, ...(operator === 'P2L_COUNTBY' ? { groupByFieldIds: ['mode'] } : {}) };
-    const src = citation(points, transfer);
-    kpi.sources = [src];
-    const required = ['TDM', points.id, ref('v'), ...(operator === 'P2L_COUNTBY' ? [[ref('mode')]] : [])];
-    const bound = fields.map(({ fieldId, latex }) => ({ field: ref(fieldId), latex }));
-    const multi = { type: 'if' as const, fields: bound, expression };
-    assert.equal(linkConfigurationIssue(config), undefined);
-    assert.deepEqual(sourceTransferCall(config, src)?.arguments, [...required, multi]);
-    assert.deepEqual(countConditionArgumentFields(multi), bound);
-    const saved = repairConfig(JSON.parse(JSON.stringify(prepareForExport(config)))).config;
-    const reloaded = saved.kpis[0].sources[0] as KpiDataFieldSource;
-    assert.deepEqual(reloaded.transfer?.condition, condition);
-    assert.deepEqual(sourceTransferCall(saved, reloaded)?.arguments, [...required, multi]);
-    condition.fields = [fields[1]];
-    const single = { type: 'if' as const, ...bound[1], expression };
-    assert.deepEqual(sourceTransferCall(config, src)?.arguments, [...required, single]);
-    assert.deepEqual(countConditionArgumentFields(single), [bound[1]]);
-  }
-});
-
-test('IF bindings must have unique fields and symbols, and losing one field preserves the other bindings and expression', () => {
-  const { config, kpi } = fixture();
-  const points = config.dataSources[1];
-  const first = { fieldId: 'v', latex: 'x' };
+  points.fields.push(...['mode', 'severity'].map(id => ({ ...field(id), dataType: 'enum' as const })));
+  const first = { fieldId: 'v', latex: ' x ' };
   const second = { fieldId: 'w', latex: 'y' };
-  const expression = 'x + y > 0';
-  const transfer: LinkTransfer = { operator: 'P2L_COUNT', targetNetwork: 'TDM' };
-  const src = citation(points, transfer);
-  kpi.sources = [src];
-  kpi.linkNetwork = 'OSM';
-  for (const [fields, issue] of [
-    [[], /field/i], [[first, { ...second, fieldId: '' }], /field/i],
-    [[first, { ...second, fieldId: first.fieldId }], /distinct fields/i],
-    [[first, { ...second, latex: ' ' }], /symbol/i], [[first, { ...second, latex: ' x ' }], /distinct.*symbol/i]
-  ] as const) {
-    transfer.condition = { fields: [...fields], expression };
-    assert.match(linkConfigurationIssue(config)!, issue);
-    assert.equal(sourceTransferCall(config, src), undefined);
-    const reload = repairConfig(prepareForExport(config)).config;
-    assert.deepEqual((reload.kpis[0].sources[0] as KpiDataFieldSource).transfer?.condition, transfer.condition);
+  for (const schemaVersion of [65, 66]) {
+    const expression = schemaVersion === 65 ? ' x > 1 ' : ' x > y ';
+    const condition = schemaVersion === 65 ? { ...first, expression } : { fields: [first, second], expression };
+    for (const status of [kpi.status, 'invalid']) {
+      const load = (transfer: object) => repairConfig({ ...config, schemaVersion, kpis: [{ ...kpi, status, sources: [
+        { ...citation(points), transfer: { targetNetwork: 'TDM', ...transfer } }
+      ] }] }).config;
+      for (const groupByFieldIds of [[], ['mode'], ['mode', 'severity']]) {
+        const saved = load({ operator: 'P2L_COUNTBY', groupByFieldIds, condition });
+        if (status === kpi.status) assert.equal(saved.dataSources, config.dataSources);
+        const src = saved.kpis[0].sources[0] as KpiDataFieldSource;
+        assert.equal(src.transfer?.operator, 'P2L_COUNT');
+        assert.deepEqual(src.transfer.by, groupByFieldIds.map(id => ref(points.id, id)));
+        assert.deepEqual(src.transfer.filter, { syntax: 'latex', expression, fields: (schemaVersion === 65 ? [first] : [first, second])
+          .map(({ fieldId, latex }) => ({ field: ref(points.id, fieldId), alias: latex })) });
+        assert.equal(!!sourceTransferCall(saved, src), groupByFieldIds.length === 1);
+        assert.deepEqual(repairConfig(saved).config, saved);
+      }
+      const partial = load({ operator: 'P2L_SUMW' }).kpis[0].sources[0] as KpiDataFieldSource;
+      assert.equal(partial.transfer?.weight, null);
+      assert.match(sourceTransferIssue(config, partial)!, /weight/);
+      const plain = load({ operator: 'P2L_COUNT' }).kpis[0].sources[0] as KpiDataFieldSource;
+      assert.deepEqual(plain.transfer, { targetNetwork: 'TDM', operator: 'P2L_COUNT' });
+    }
   }
-  transfer.condition = { fields: [first, second], expression };
-  points.fields = points.fields.filter(field => field.id !== 'w');
+});
+
+test('an upgrade calls out multiple legacy grouping fields without discarding the original axes', () => {
+  const { config, kpi } = fixture();
+  const points = config.dataSources[1];
+  points.fields.forEach(f => { f.dataType = 'enum'; });
+  const src = { ...citation(points), transfer: { operator: 'P2L_COUNTBY', targetNetwork: 'TDM', groupByFieldIds: ['v', 'w'] } };
+  const migrated = repairConfig({ ...config, schemaVersion: 66, kpis: [{ ...kpi, sources: [src] }] });
+  assert.ok(migrated.warnings.some(warning => warning.includes('multiple grouping fields')));
+  assert.deepEqual((migrated.config.kpis[0].sources[0] as KpiDataFieldSource).transfer?.by, [ref(points.id, 'v'), ref(points.id, 'w')]);
+  assert.deepEqual(repairConfig(migrated.config).warnings, []);
+});
+
+test('filter drafts, duplicate bindings, missing fields and invalid domains cannot silently change a transfer', () => {
+  const { config, kpi, value } = fixture();
+  const src = citation(value, { operator: 'L2L_MINIMUM', targetNetwork: 'TDM' });
+  kpi.sources = [src];
+  const filter = predicate(value.id);
+  const [a, b] = filter.fields;
+  for (const invalid of [{ ...filter, fields: [] }, { ...filter, fields: [a, a] }, { ...filter, fields: [a, { ...b, alias: 'X' }] },
+    { ...filter, expression: ' ' }, { ...filter, expression: "other = 'x'" }, { ...filter, fields: [{ ...a, alias: '' }] }]) {
+    src.transfer!.filter = invalid;
+    assert.match(linkConfigurationIssue(config)!, /filter/i);
+    assert.equal(sourceTransferCall(config, src), undefined);
+    assert.deepEqual((repairConfig(prepareForExport(config)).config.kpis[0].sources[0] as KpiDataFieldSource).transfer?.filter, invalid);
+  }
+  src.transfer!.filter = filter;
+  value.fields.pop();
   const saved = reconcileLinkTransfers(config);
   const pending = saved.kpis[0].sources[0] as KpiDataFieldSource;
-  assert.deepEqual(pending.transfer?.condition, { fields: [first, { fieldId: '', latex: 'y' }], expression });
-  assert.match(linkConfigurationIssue(saved)!, /field/i);
+  assert.deepEqual(pending.transfer?.filter, { ...filter, fields: [a, { ...b, field: ref(value.id, '') }] });
   assert.equal(sourceTransferCall(saved, pending), undefined);
-});
-
-test('schema 65 upgrades singleton conditions without changing their authored symbols, expressions, or enabled state', () => {
-  const { config, kpi } = fixture();
-  const points = config.dataSources[1];
-  kpi.linkNetwork = 'OSM';
-  kpi.sources = [citation(points, { operator: 'P2L_COUNT', targetNetwork: 'TDM' })];
-  const current = prepareForExport(config);
-  const base = current.kpis[0];
-  const src = base.sources[0] as KpiDataFieldSource;
-  for (const singleton of [{ fieldId: 'w', latex: ' n ', expression: ' n>1 ' },
-    { fieldId: 'deleted', latex: 'n', expression: 'n>1' }, { fieldId: '', latex: '', expression: '' }]) {
-    const source = { ...src, transfer: { ...src.transfer, condition: singleton } };
-    for (const fastPath of [true, false]) {
-      const input = { ...current, schemaVersion: 65, kpis: [{ ...base, status: fastPath ? base.status : 'old status', sources: [source] }] };
-      const migrated = repairConfig(input).config;
-      if (fastPath) {
-        assert.equal(migrated.dataSources[0], input.dataSources[0]);
-        if (singleton.fieldId === 'w') assert.equal(migrated.dataSources, input.dataSources);
-      }
-      const saved = migrated.kpis[0].sources[0] as KpiDataFieldSource;
-      const fieldId = singleton.fieldId === 'deleted' ? '' : singleton.fieldId;
-      assert.deepEqual(saved.transfer?.condition, { fields: [{ fieldId, latex: singleton.latex }], expression: singleton.expression });
-      assert.equal(Boolean(sourceTransferCall(migrated, saved)), fieldId === 'w');
-      assert.deepEqual(repairConfig(migrated).config, migrated);
-    }
-  }
+  delete src.transfer!.filter;
+  src.transfer!.by = [ref(value.id, 'v')];
+  assert.match(sourceTransferIssue(config, src)!, /domain/);
 });
 
 test('schema 59 upgrades without changing typed networks, configured OSM transfers, or saved equations', () => {
   const { config, kpi } = fixture();
-  kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_MAX' };
+  kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_MAXIMUM' };
   kpi.spatialScales.taz = { ...kpi.spatialScales.taz, applicable: true, formula: 'y', rightExpression: 'y' };
   const previous = { ...repairConfig(config).config, schemaVersion: 59 };
   const upgraded = repairConfig(previous).config;
@@ -317,12 +239,12 @@ test('schema 59 upgrades without changing typed networks, configured OSM transfe
 test('v61 migration retains a configured display source and clears only incompatible or ambiguous area bindings', () => {
   const { config, kpi } = fixture();
   kpi.name = 'Link volume';
-  kpi.displayTransfer = { targetNetwork: 'OSM', sourceNetwork: 'TMC', operator: 'L2L_SUM' };
+  kpi.displayTransfer = { targetNetwork: 'OSM', sourceNetwork: 'TMC', operator: 'L2L_QUANTITY' };
   const region = { ...kpi.spatialScales.region, applicable: true, formula: 'original', rightExpression: 'original', aggregationMethod: 'Existing explanation' };
   const annotations = { resultLatex: 'areaValue', postExpression: 'areaValue / 100' };
-  kpi.spatialScales.region = { ...region, areaTransfer: { sourceNetwork: 'Rhino', operator: 'L2A_SUMW', weight: { type: 'dataField', dataSourceId: 'volumes', fieldId: 'w' }, ...annotations } };
-  kpi.spatialScales.cell = { ...region, areaTransfer: { operator: 'L2A_MIN' } };
-  kpi.spatialScales.taz = { ...region, areaTransfer: { sourceNetwork: 'TMC', operator: 'L2A_MAX' } };
+  kpi.spatialScales.region = { ...region, areaTransfer: { sourceNetwork: 'Rhino', operator: 'L2Z_QUANTITY', weight: { type: 'dataField', dataSourceId: 'volumes', fieldId: 'w' }, ...annotations } };
+  kpi.spatialScales.cell = { ...region, areaTransfer: { operator: 'L2Z_MINIMUM' } };
+  kpi.spatialScales.taz = { ...region, areaTransfer: { sourceNetwork: 'TMC', operator: 'L2Z_MAXIMUM' } };
   const reload = repairConfig({ ...config, schemaVersion: 61, kpis: [{ ...kpi, linkNetworks: ['Rhino', 'TMC'] }] });
   const saved = reload.config.kpis[0];
   assert.equal(saved.linkNetwork, 'TMC');
@@ -333,19 +255,19 @@ test('v61 migration retains a configured display source and clears only incompat
   assert.deepEqual(saved.spatialScales.taz, kpi.spatialScales.taz);
   assert.ok(reload.warnings.some(message => message.includes('Link volume') && message.includes('Region') && message.includes('Rhino')));
   assert.ok(reload.warnings.some(message => message.includes('Cell') && message.includes('unspecified')));
-  assert.equal(displayTransferCall(reload.config, saved)?.arguments[1], 'TMC');
+  assert.equal(displayTransferCall(reload.config, saved)?.source_layer, 'TMC');
   assert.equal(areaTransferCall(reload.config, saved, 'region'), undefined);
-  assert.equal(areaTransferCall(reload.config, saved, 'taz')?.arguments[1], 'TMC');
+  assert.equal(areaTransferCall(reload.config, saved, 'taz')?.source_layer, 'TMC');
   assert.deepEqual(repairConfig(reload.config).warnings, []);
 });
 
 test('legacy v61 selection prioritizes display, native OSM, a configured area source, then the first canonical network', () => {
   const { config, kpi } = fixture();
   const load = (networks: string[]) => repairConfig({ ...config, schemaVersion: 61, kpis: [{ ...kpi, linkNetwork: undefined, linkNetworks: networks }] }).config.kpis[0];
-  kpi.spatialScales.region = { ...kpi.spatialScales.region, applicable: true, areaTransfer: { operator: 'L2A_MIN', sourceNetwork: 'Rhino' } };
+  kpi.spatialScales.region = { ...kpi.spatialScales.region, applicable: true, areaTransfer: { operator: 'L2Z_MINIMUM', sourceNetwork: 'Rhino' } };
   assert.equal(load(['Rhino', 'TMC']).linkNetwork, 'Rhino');
   assert.equal(load(['Rhino', 'OSM']).linkNetwork, 'OSM');
-  kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_AVG', sourceNetwork: 'TMC' };
+  kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_QUALITY', sourceNetwork: 'TMC' };
   assert.equal(load(['Rhino', 'OSM', 'TMC']).linkNetwork, 'TMC');
   delete kpi.displayTransfer;
   delete kpi.spatialScales.region.areaTransfer;
@@ -356,8 +278,8 @@ test('legacy v61 selection prioritizes display, native OSM, a configured area so
 
 test('source transfer migration preserves old L2L result symbols and equations, disambiguates raw symbols, and leaves points alone', () => {
   const { config, kpi, value } = fixture();
-  const src = citation(value, { targetNetwork: 'TDM', operator: 'L2L_SUM' });
-  const point = citation(config.dataSources[1], { targetNetwork: 'OSM', operator: 'P2L_AVG' });
+  const src = citation(value, { targetNetwork: 'TDM', operator: 'L2L_QUANTITY' });
+  const point = citation(config.dataSources[1], { targetNetwork: 'OSM', operator: 'P2L_QUALITY' });
   point.latex = 'p';
   const collision = '{v}_{\\mathrm{Rhino}}';
   kpi.sources = [src, point, { id: 'reserved', type: 'custom', name: 'Existing', latex: collision }];
@@ -379,7 +301,7 @@ test('both scenario citations keep their previous conflated symbols when migrate
   kpi.scenarioType = 'Inter-Scenario';
   kpi.scenarioNames = ['Base', 'Build'];
   kpi.sources = ([0, 1] as const).map(slot => ({
-    ...citation(value, { targetNetwork: 'TMC', operator: 'L2L_MAX' }), id: 'v-' + slot,
+    ...citation(value, { targetNetwork: 'TMC', operator: 'L2L_MAXIMUM' }), id: 'v-' + slot,
     scenarioSlot: slot, scenarioBaseLatex: 'v', latex: scenarioLatex('v', kpi.scenarioNames[slot])
   }));
   const equation = kpi.sources.map(source => source.latex).join(' - ');
@@ -397,9 +319,9 @@ test('both scenario citations keep their previous conflated symbols when migrate
 
 test('independent source/result symbols and optional post expressions survive repair and export', () => {
   const { config, kpi, value } = fixture();
-  kpi.sources = [citation(value, { targetNetwork: 'TDM', operator: 'L2L_MAX', resultLatex: 'targetValue' })];
-  kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_SUM', resultLatex: 'displayValue', postExpression: ' displayValue / 60 ' };
-  kpi.spatialScales.region = { ...kpi.spatialScales.region, applicable: true, areaTransfer: { operator: 'L2A_MAX', resultLatex: 'zoneValue', postExpression: '100 * zoneValue' } };
+  kpi.sources = [citation(value, { targetNetwork: 'TDM', operator: 'L2L_MAXIMUM', resultLatex: 'targetValue' })];
+  kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_QUANTITY', resultLatex: 'displayValue', postExpression: ' displayValue / 60 ' };
+  kpi.spatialScales.region = { ...kpi.spatialScales.region, applicable: true, areaTransfer: { operator: 'L2Z_MAXIMUM', resultLatex: 'zoneValue', postExpression: '100 * zoneValue' } };
   const reload = repairConfig(JSON.parse(JSON.stringify(prepareForExport(config)))).config;
   assert.deepEqual(reload.kpis[0].displayTransfer, kpi.displayTransfer);
   assert.deepEqual(reload.kpis[0].spatialScales.region, kpi.spatialScales.region);
@@ -428,10 +350,10 @@ test('each eligible area scale binds its own stable target and calculated link v
       settings.applicable = true;
       assert.equal(supportsAreaTransfer(kpi, scale), scale !== 'link');
       if (scale === 'link') continue;
-      settings.areaTransfer = { operator: 'L2A_MIN' };
+      settings.areaTransfer = { operator: 'L2Z_MINIMUM' };
       assert.equal(areaTransferIssue(config, kpi, scale), undefined);
       assert.deepEqual(areaTransferCall(config, kpi, scale), {
-        operator: 'L2A_MIN', arguments: [scale, network, { type: 'kpiResult', kpiId: kpi.id }]
+        transfer_type: 'L2Z', operator: 'Minimum', target_layer: scale, source_layer: network, source: { type: 'kpiResult', kpiId: kpi.id }
       });
       settings.isBasicUnit = true;
       assert.equal(supportsAreaTransfer(kpi, scale), false);
@@ -453,22 +375,22 @@ test('area aggregation saves a weighted transfer alongside its equation and vali
   settings.formula = settings.rightExpression = 'original';
   settings.aggregationMethod = 'Original method';
   const original = { ...settings };
-  settings.areaTransfer = { operator: 'L2A_AVGW', weight: { type: 'dataField', dataSourceId: 'speeds', fieldId: 'w' } };
-  assert.match(areaTransferIssue(config, kpi, 'region')!, /weight from a Rhino/);
+  settings.areaTransfer = { operator: 'L2Z_QUALITY', weight: { type: 'dataField', dataSourceId: 'speeds', fieldId: 'w' } };
+  assert.match(areaTransferIssue(config, kpi, 'region')!, /weight from the basic/);
   const repaired = reconcileLinkTransfers(config).kpis[0].spatialScales.region;
-  assert.deepEqual(repaired.areaTransfer, { operator: 'L2A_AVGW' });
+  assert.deepEqual(repaired.areaTransfer, { operator: 'L2Z_QUALITY', weight: null });
   assert.equal(repaired.formula, original.formula);
   settings.areaTransfer.weight.dataSourceId = 'attributes';
-  assert.deepEqual(areaTransferCall(config, kpi, 'region')?.arguments[3], settings.areaTransfer.weight);
+  assert.deepEqual(areaTransferCall(config, kpi, 'region')?.weight, settings.areaTransfer.weight);
   const weight = { type: 'equation' as const, leftExpression: 'W_{Link}' };
   settings.areaTransfer.weight = weight;
   assert.match(areaTransferIssue(config, kpi, 'region')!, /weight/);
   kpi.description.formulas = [{ name: 'Weights', items: [{
     tag: '', leftExpression: weight.leftExpression, rightExpression: '1', formula: weight.leftExpression + '=1', generalExplanation: '', terms: []
   }] }];
-  assert.deepEqual(areaTransferCall(config, kpi, 'region')?.arguments, ['region', 'Rhino', {
+  assert.deepEqual(areaTransferCall(config, kpi, 'region'), { transfer_type: 'L2Z', operator: 'Quality', target_layer: 'region', source_layer: 'Rhino', source: {
     type: 'equation', kpiId: kpi.id, groupIndex: 0, itemIndex: 0, latex: 'W_{Link}'
-  }, weight]);
+  }, weight });
   const restored = repairConfig(JSON.parse(JSON.stringify(prepareForExport(config)))).config;
   const region = restored.kpis[0].spatialScales.region;
   assert.deepEqual(region, settings);
@@ -486,12 +408,12 @@ test('migrated KPIs with a pending OSM transfer must still finish every chosen a
   const target = kpi.spatialScales.cell;
   target.applicable = true;
   target.areaTransfer = {};
-  assert.match(linkConfigurationIssue(config)!, /Cell aggregation.*link-to-area/);
-  target.areaTransfer.operator = 'L2L_AVG';
+  assert.match(linkConfigurationIssue(config)!, /Cell aggregation.*link-to-zone/);
+  target.areaTransfer.operator = 'L2L_QUALITY';
   assert.deepEqual(reconcileLinkTransfers(config).kpis[0].spatialScales.cell.areaTransfer, {});
-  target.areaTransfer.operator = 'L2A_INVAVGW';
+  target.areaTransfer = { operator: 'L2Z_RATE', weight: null };
   assert.match(linkConfigurationIssue(config)!, /Cell aggregation.*weight/);
-  target.areaTransfer = { operator: 'L2A_CAT' };
+  target.areaTransfer = { operator: 'L2Z_CATEGORY' };
   assert.equal(linkConfigurationIssue(config), undefined);
   assert.equal(kpi.displayTransfer, undefined);
 });
@@ -501,7 +423,7 @@ test('area aggregation survives field repair and concurrent edits, and keeps its
   const settings = kpi.spatialScales.corridor;
   settings.applicable = true;
   settings.formula = settings.rightExpression = 'retained';
-  settings.areaTransfer = { operator: 'L2A_SUMW', weight: { type: 'dataField', dataSourceId: 'attributes', fieldId: 'w' } };
+  settings.areaTransfer = { operator: 'L2Z_QUANTITY', weight: { type: 'dataField', dataSourceId: 'attributes', fieldId: 'w' } };
   const repaired = repairConfig({ ...config, kpis: [{ ...kpi, status: 'unknown' }] }).config;
   assert.deepEqual(repaired.kpis[0].spatialScales.corridor, settings);
   const incoming = structuredClone(repaired);
@@ -509,7 +431,7 @@ test('area aggregation survives field repair and concurrent edits, and keeps its
   const merged = mergeConcurrentConfig(repaired, repaired, incoming);
   assert.deepEqual(merged.kpis[0].spatialScales.corridor.areaTransfer, settings.areaTransfer);
   const deleted = applyConfigDeletions(merged, { kpiIds: [], dataSourceIds: ['attributes'], lookupIds: [], relationIds: [] });
-  assert.deepEqual(deleted.kpis[0].spatialScales.corridor, { ...settings, areaTransfer: { operator: 'L2A_SUMW' } });
+  assert.deepEqual(deleted.kpis[0].spatialScales.corridor, { ...settings, areaTransfer: { operator: 'L2Z_QUANTITY', weight: null } });
   assert.match(linkConfigurationIssue(deleted)!, /Corridor aggregation.*weight/);
 });
 
@@ -554,7 +476,7 @@ test('upgrading a valid v58 library preserves fields and formulae exactly as aut
 
 test('a source becomes a target-network value only after its operator and weight are complete', () => {
   const { config, kpi, value } = fixture();
-  const transfer: LinkTransfer = { targetNetwork: 'TDM', operator: 'L2L_AVGW' };
+  const transfer: LinkTransfer = { targetNetwork: 'TDM', operator: 'L2L_QUALITY', weight: null };
   const src = citation(value, transfer);
   assert.equal(sourceSpatialLabel(config, value, transfer), 'Rhino Link');
   assert.match(sourceTransferIssue(config, src)!, /weight/);
@@ -564,11 +486,11 @@ test('a source becomes a target-network value only after its operator and weight
   transfer.weight.dataSourceId = value.id;
   assert.equal(sourceTransferIssue(config, src), undefined);
   assert.deepEqual(sourceTransferCall(config, src), {
-    operator: 'L2L_AVGW', arguments: ['TDM', 'Rhino', { type: 'dataField', dataSourceId: value.id, fieldId: 'v' }, transfer.weight]
+    transfer_type: 'L2L', operator: 'Quality', target_layer: 'TDM', source_layer: 'Rhino', source: { type: 'dataField', dataSourceId: value.id, fieldId: 'v' }, weight: transfer.weight
   });
   assert.equal(sourceSpatialLabel(config, value, transfer), 'Rhino Link conflated to TDM Link');
-  const point = citation(config.dataSources[1], { targetNetwork: 'OSM', operator: 'P2L_CAT' });
-  assert.deepEqual(sourceTransferCall(config, point)?.arguments, ['OSM', 'counts', { type: 'dataField', dataSourceId: 'counts', fieldId: 'v' }]);
+  const point = citation(config.dataSources[1], { targetNetwork: 'OSM', operator: 'P2L_CATEGORY' });
+  assert.deepEqual(sourceTransferCall(config, point), { transfer_type: 'P2L', operator: 'Category', target_layer: 'OSM', source_layer: 'counts', source: { type: 'dataField', dataSourceId: 'counts', fieldId: 'v' } });
   assert.equal(sourceSpatialLabel(config, config.dataSources[1], point.transfer), 'Point conflated to OSM Link');
   kpi.sources = [src, point];
   const roundTrip = repairConfig(JSON.parse(JSON.stringify(prepareForExport(config)))).config;
@@ -578,8 +500,8 @@ test('a source becomes a target-network value only after its operator and weight
 test('display weights are KPI equation outputs or fields from a matching link network', () => {
   const { config, kpi } = fixture();
   assert.match(displayTransferIssue(config, kpi)!, /OSM/);
-  kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_AVGW', weight: { type: 'dataField', dataSourceId: 'speeds', fieldId: 'w' } };
-  assert.match(displayTransferIssue(config, kpi)!, /Rhino/);
+  kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_QUALITY', weight: { type: 'dataField', dataSourceId: 'speeds', fieldId: 'w' } };
+  assert.match(displayTransferIssue(config, kpi)!, /basic link network/);
   kpi.displayTransfer.weight = { type: 'dataField', dataSourceId: 'attributes', fieldId: 'w' };
   assert.equal(displayTransferIssue(config, kpi), undefined);
   kpi.description.formulas = [{ name: 'Weights', items: [{
@@ -587,13 +509,13 @@ test('display weights are KPI equation outputs or fields from a matching link ne
   }] }];
   kpi.displayTransfer.weight = { type: 'equation', leftExpression: 'W_{Link}' };
   assert.equal(displayTransferIssue(config, kpi), undefined);
-  assert.deepEqual(displayTransferCall(config, kpi)?.arguments, ['OSM', 'Rhino', {
+  assert.deepEqual(displayTransferCall(config, kpi), { transfer_type: 'L2L', operator: 'Quality', target_layer: 'OSM', source_layer: 'Rhino', source: {
     type: 'equation', kpiId: kpi.id, groupIndex: 0, itemIndex: 0, latex: 'W_{Link}'
-  }, kpi.displayTransfer.weight]);
+  }, weight: kpi.displayTransfer.weight });
   const roundTrip = repairConfig(JSON.parse(JSON.stringify(prepareForExport(config)))).config;
   assert.deepEqual(roundTrip.kpis[0].displayTransfer, kpi.displayTransfer);
   kpi.description.formulas = [];
-  assert.equal(reconcileLinkTransfers(config).kpis[0].displayTransfer?.weight, undefined);
+  assert.equal(reconcileLinkTransfers(config).kpis[0].displayTransfer?.weight, null);
   kpi.linkNetwork = 'OSM';
   assert.equal(displayTransferIssue(config, kpi), undefined);
   assert.equal(reconcileLinkTransfers(config).kpis[0].displayTransfer, undefined);
@@ -603,10 +525,10 @@ test('default input follows the last authored equation across groups, including 
   const { config, kpi } = fixture();
   const blank = { tag: '', formula: '', leftExpression: '', rightExpression: '', generalExplanation: '', terms: [] };
   const eq = { ...blank, formula: 'x = 1', leftExpression: 'x', rightExpression: '1' };
-  kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_SUM' };
+  kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_QUANTITY' };
   kpi.description.formulas = [{ name: 'First', items: [eq] }, { name: 'Final', items: [eq, blank] }];
   assert.equal(defaultTransferInputLatex(kpi), 'x');
-  assert.deepEqual(displayTransferCall(config, kpi)?.arguments[2], { type: 'equation', kpiId: kpi.id, groupIndex: 1, itemIndex: 0, latex: 'x' });
+  assert.deepEqual(displayTransferCall(config, kpi)?.source, { type: 'equation', kpiId: kpi.id, groupIndex: 1, itemIndex: 0, latex: 'x' });
   kpi.displayTransfer.inputLatex = 'x';
   assert.match(displayTransferIssue(config, kpi)!, /Several/);
   assert.equal(displayTransferCall(config, kpi), undefined);
@@ -620,7 +542,7 @@ test('default input follows the last authored equation across groups, including 
 
 test('spatial V binds a selected equation, original or conflated field symbol, or another cited source kind', () => {
   const { config, kpi, value } = fixture();
-  const src = citation(value, { targetNetwork: 'TMC', operator: 'L2L_MAX', resultLatex: 'target_v' });
+  const src = citation(value, { targetNetwork: 'TMC', operator: 'L2L_MAXIMUM', resultLatex: 'target_v' });
   const custom = { id: 'extra', type: 'custom' as const, name: 'Adjustment', latex: 'c' };
   kpi.sources = [src, custom];
   config.variables = [{ id: 'var', name: 'Trips', unit: '', explanation: '', defaultValue: '1' }];
@@ -635,16 +557,16 @@ test('spatial V binds a selected equation, original or conflated field symbol, o
     { tag: 'Last', formula: 'z = y', leftExpression: 'z', rightExpression: 'y', terms: [], generalExplanation: '' }
   ] }];
   kpi.spatialScales.region.applicable = true;
-  kpi.spatialScales.region.areaTransfer = { operator: 'L2A_MIN', inputLatex: 'target_v' };
-  kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_MAX', inputLatex: ' y ' };
+  kpi.spatialScales.region.areaTransfer = { operator: 'L2Z_MINIMUM', inputLatex: 'target_v' };
+  kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_MAXIMUM', inputLatex: ' y ' };
   assert.deepEqual(transferInputOptions(config, kpi).map(o => o.latex), ['v', 'target_v', 'c', 'n', 'f(x)', 'k', 'y', 'z']);
-  assert.deepEqual(displayTransferCall(config, kpi)?.arguments[2], { type: 'equation', kpiId: kpi.id, groupIndex: 0, itemIndex: 0, latex: 'y' });
-  assert.deepEqual(areaTransferCall(config, kpi, 'region')?.arguments[2], { type: 'source', kpiId: kpi.id, sourceId: src.id, latex: 'target_v', variant: 'conflated' });
+  assert.deepEqual(displayTransferCall(config, kpi)?.source, { type: 'equation', kpiId: kpi.id, groupIndex: 0, itemIndex: 0, latex: 'y' });
+  assert.deepEqual(areaTransferCall(config, kpi, 'region')?.source, { type: 'source', kpiId: kpi.id, sourceId: src.id, latex: 'target_v', variant: 'conflated' });
   assert.deepEqual(resolveTransferInput(config, kpi, 'v'), { type: 'source', kpiId: kpi.id, sourceId: src.id, latex: 'v', variant: 'original' });
   for (const source of kpi.sources.slice(1)) assert.deepEqual(resolveTransferInput(config, kpi, source.latex), {
     type: 'source', kpiId: kpi.id, sourceId: source.id, latex: source.latex
   });
-  assert.deepEqual(sourceTransferCall(config, src)?.arguments[2], { type: 'dataField', dataSourceId: value.id, fieldId: 'v' });
+  assert.deepEqual(sourceTransferCall(config, src)?.source, { type: 'dataField', dataSourceId: value.id, fieldId: 'v' });
   src.transfer!.resultLatex = 'renamed';
   assert.equal(resolveTransferInput(config, kpi, 'target_v'), undefined);
   assert.match(linkConfigurationIssue(config)!, /Region aggregation.*transfer input/);
@@ -653,19 +575,19 @@ test('spatial V binds a selected equation, original or conflated field symbol, o
   assert.equal(restored.kpis[0].displayTransfer?.inputLatex, ' y ');
   assert.equal(restored.kpis[0].spatialScales.region.areaTransfer?.inputLatex, 'target_v');
   assert.deepEqual(mapTransferExpressions(kpi.spatialScales.region.areaTransfer, text => text.replace('target_v', 'renamed')),
-    { operator: 'L2A_MIN', inputLatex: 'renamed' });
+    { operator: 'L2Z_MINIMUM', inputLatex: 'renamed' });
 });
 
 test('table deletions and concurrent edits retain the weighted operator and remove stale W references', () => {
   const { config, kpi, value } = fixture();
-  kpi.sources = [citation(value, { targetNetwork: 'TMC', operator: 'L2L_CATW', weight: { type: 'dataField', dataSourceId: value.id, fieldId: 'w' } })];
-  kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_AVGW', weight: { type: 'dataField', dataSourceId: 'attributes', fieldId: 'w' } };
+  kpi.sources = [citation(value, { targetNetwork: 'TMC', operator: 'L2L_CATEGORY', weight: { type: 'dataField', dataSourceId: value.id, fieldId: 'w' } })];
+  kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_QUALITY', weight: { type: 'dataField', dataSourceId: 'attributes', fieldId: 'w' } };
   const deleted = applyConfigDeletions(config, { dataSourceIds: ['attributes'], kpiIds: [], lookupIds: [], relationIds: [] });
-  assert.deepEqual(deleted.kpis[0].displayTransfer, { targetNetwork: 'OSM', operator: 'L2L_AVGW' });
+  assert.deepEqual(deleted.kpis[0].displayTransfer, { targetNetwork: 'OSM', operator: 'L2L_QUALITY', weight: null });
   const local = structuredClone(config);
   local.dataSources[0].fields.pop();
   const merged = mergeConcurrentConfig(config, config, local);
-  assert.deepEqual((merged.kpis[0].sources[0] as KpiDataFieldSource).transfer, { targetNetwork: 'TMC', operator: 'L2L_CATW' });
+  assert.deepEqual((merged.kpis[0].sources[0] as KpiDataFieldSource).transfer, { targetNetwork: 'TMC', operator: 'L2L_CATEGORY', weight: null });
   assert.deepEqual(merged.kpis[0].displayTransfer, kpi.displayTransfer);
 });
 
@@ -677,7 +599,7 @@ test('library writes enforce new link choices and allow a migrated KPI to retain
   delete kpi.linkNetwork;
   assert.match(linkConfigurationIssue(config)!, /basic link network/);
   kpi.linkNetwork = 'Rhino';
-  kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_AVGW' };
+  kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_QUALITY', weight: null };
   assert.match(linkConfigurationIssue(config)!, /weight/);
   kpi.displayTransfer.weight = { type: 'dataField', dataSourceId: value.id, fieldId: 'w' };
   assert.equal(linkConfigurationIssue(config), undefined);
