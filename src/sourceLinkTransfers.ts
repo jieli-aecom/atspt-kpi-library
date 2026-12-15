@@ -1,6 +1,6 @@
 import {
   linkNetworks, sourceTableUnit, type DataSource, type KpiDataFieldSource, type KpiPoolConfig,
-  type LinkNetwork, type LinkTransfer, type TransferField, type TransferFilter, type TransferOperatorId, type TransferSelection
+  type LinkNetwork, type LinkTransfer, type SpatialScaleKey, type TransferField, type TransferFilter, type TransferOperatorId, type TransferSelection
 } from './types.js';
 
 export const transferGroups = {
@@ -26,7 +26,7 @@ export type TransferOperator = {
 
 export const transferOperators: TransferOperator[] = (Object.keys(transferGroups) as TransferGroup[]).flatMap(group =>
   Object.entries(statistics).filter(([stat]) => group !== 'P2L' || stat !== 'RATE').map(([stat, label]): TransferOperator => {
-    const optionalParameters: TransferOperator['optionalParameters'] = label === 'Quantity' ? ['weight', 'target_weights', 'filter', 'by']
+    const optionalParameters: TransferOperator['optionalParameters'] = label === 'Quantity' || label === 'Count' ? ['weight', 'target_weights', 'filter', 'by']
       : label === 'Minimum' || label === 'Maximum' ? ['filter', 'by'] : ['weight', 'filter', 'by'];
     const lengthDefaults: TransferLengthFlags = {};
     if (group === 'L2L' && (label === 'Quantity' || label === 'Quality')) {
@@ -57,6 +57,26 @@ export const sourceTransferGroup = (config: ScaleConfig, table?: DataSource): 'L
 
 export const fieldKey = (ref: TransferField) => JSON.stringify([ref.dataSourceId, ref.fieldId]);
 
+export type WeightLayer = { unit: string; network?: LinkNetwork };
+type WeightConfig = Pick<KpiPoolConfig, 'spatialScaleDefinitions' | 'dataSources'>;
+
+/** Contribution weights use the source geography. Share weights use the destination. */
+export function transferWeightLayers(config: ScaleConfig, source: DataSource | LinkNetwork | undefined, target: LinkNetwork | SpatialScaleKey | undefined) {
+  const link = (network?: LinkNetwork): WeightLayer => ({ unit: network ? config.spatialScaleDefinitions.link.name : '', network });
+  return {
+    contribution: typeof source === 'object' ? sourceSpatialUnit(config, source) : link(source),
+    share: isLinkNetwork(target) ? link(target) : { unit: target ? config.spatialScaleDefinitions[target].name : '' }
+  };
+}
+
+export const matchesWeightLayer = (table: DataSource, layer: WeightLayer) =>
+  !!layer.unit && sourceTableUnit(table) === layer.unit && table.linkNetwork === layer.network;
+
+export function isWeightField(config: WeightConfig, layer: WeightLayer, ref: TransferField) {
+  const table = config.dataSources.find(table => table.id === ref.dataSourceId);
+  return !!table && matchesWeightLayer(table, layer) && table.fields.some(field => field.id === ref.fieldId && field.dataType === 'number');
+}
+
 // Filter aliases refer to upload fields. Skip literals during validation and renaming.
 export function mapFilterIdentifiers(expression: string, replace: (identifier: string, offset: number) => string) {
   return expression.replace(/'(?:''|[^'])*'|"(?:""|[^"])*"|\b[a-z_]\w*\b/gi,
@@ -83,21 +103,23 @@ export function transferFilterIssue({ fields, expression, syntax }: TransferFilt
 }
 
 export function transferOptionsIssue(
-  operator: TransferOperator, transfer: TransferSelection,
-  sourceTable: (id: string) => DataSource | undefined, targetTable: (id: string) => DataSource | undefined,
+  config: WeightConfig, operator: TransferOperator, transfer: TransferSelection,
+  layers: ReturnType<typeof transferWeightLayers>, citation?: DataSource,
   equationExists?: (name: string) => boolean
 ): string | undefined {
   const { weight, targetWeights, by, filter } = transfer;
-  const field = (ref: TransferField) => sourceTable(ref.dataSourceId)?.fields.find(f => f.id === ref.fieldId);
+  const field = (ref: TransferField) => config.dataSources.find(t => t.id === ref.dataSourceId &&
+    (citation ? t.id === citation.id : matchesWeightLayer(t, layers.contribution)))?.fields.find(f => f.id === ref.fieldId);
   if (weight !== undefined) {
     if (!operator.optionalParameters.includes('weight')) return 'This operator does not take a weight.';
-    if (!weight || !(weight.type === 'equation' ? equationExists?.(weight.leftExpression) : field(weight)?.dataType === 'number')) {
-      return equationExists ? 'Choose a numeric weight from the basic link network or a KPI equation.' : 'Choose a numeric weight field from the source table.';
+    if (!weight || !(weight.type === 'equation' ? equationExists?.(weight.leftExpression) : isWeightField(config, layers.contribution, weight))) {
+      return equationExists ? 'Choose a numeric contribution weight from the basic link network or a KPI equation.'
+        : 'Choose a numeric contribution weight from a table matching the source unit and network.';
     }
   }
   if (targetWeights !== undefined && (!operator.optionalParameters.includes('target_weights') || !targetWeights ||
-    !targetTable(targetWeights.dataSourceId)?.fields.some(f => f.id === targetWeights.fieldId && f.dataType === 'number'))) {
-    return 'Choose a numeric share weight from the target layer.';
+    !isWeightField(config, layers.share, targetWeights))) {
+    return 'Choose a positive numeric share weight from the target layer.';
   }
   if (filter) {
     if (filter.fields.some(binding => !field(binding.field))) return 'Choose a source field for each filter binding.';
@@ -118,8 +140,7 @@ export const citationTransferIssue = (config: Pick<KpiPoolConfig, 'spatialScaleD
   if (fieldId && operator.numericSource && table.fields.find(field => field.id === fieldId)?.dataType !== 'number') {
     return `${operator.label} requires a numeric source. Choose Category or Count for this field.`;
   }
-  return transferOptionsIssue(operator, transfer, id => id === table.id ? table : undefined,
-    id => config.dataSources.find(t => t.id === id && t.linkNetwork === transfer.targetNetwork && sourceTransferGroup(config, t) === 'L2L'));
+  return transferOptionsIssue(config, operator, transfer, transferWeightLayers(config, table, transfer.targetNetwork), table);
 };
 
 export const sourceSpatialUnit = (config: ScaleConfig, table?: DataSource) => ({

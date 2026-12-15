@@ -40,14 +40,14 @@ const predicate = (table: string) => ({
   syntax: 'sql' as const, fields: [{ field: ref(table, 'v'), alias: 'x' }, { field: ref(table, 'w'), alias: 'y' }], expression: 'x > y'
 });
 
-test('all 20 operator choices support Filter and By, with Rate limited to lines and share weights to Quantity', () => {
+test('all 20 operators support Filter and By, with Rate limited to lines and share weights to Quantity and Count', () => {
   for (const group of ['P2L', 'L2L', 'L2Z'] as const) {
     const operators = transferOperators.filter(op => op.group === group);
     const labels = ['Quantity', 'Quality', ...(group === 'P2L' ? [] : ['Rate']), 'Category', 'Minimum', 'Maximum', 'Count'];
     assert.deepEqual(operators.map(op => op.label), labels);
     for (const op of operators) {
       const optional = ['filter', 'by'];
-      if (op.label === 'Quantity') optional.unshift('target_weights');
+      if (op.label === 'Quantity' || op.label === 'Count') optional.unshift('target_weights');
       if (!['Minimum', 'Maximum'].includes(op.label)) optional.unshift('weight');
       const valueFlag = ['L2L_QUANTITY', 'L2L_QUALITY'].includes(op.id);
       const weightFlag = ['L2L_QUALITY', 'L2L_RATE', 'L2L_CATEGORY', 'L2Z_QUALITY', 'L2Z_RATE', 'L2Z_CATEGORY'].includes(op.id);
@@ -63,6 +63,8 @@ test('all 20 operator choices support Filter and By, with Rate limited to lines 
       const target = group === 'L2Z' ? 'taz' : 'OSM';
       const value = ref('points', 'v');
       const weight = ref('points', 'w');
+      const targetWeights = ref('target', 'lanes');
+      assert.equal(!!createTransferCall(op.id, target, source, value, { weight, targetWeights }), optional.includes('target_weights'));
       const by = ref('points', 'group');
       const filter = predicate('points');
       const base = { transfer_type: group, operator: op.label, source_layer: source, target_layer: target, source: value };
@@ -183,6 +185,8 @@ test('Quantity binds a numeric share field on the target layer independently of 
   src.transfer!.targetNetwork = 'OSM';
   assert.match(sourceTransferIssue(config, src)!, /target/);
   kpi.spatialScales.taz.areaTransfer!.operator = 'L2Z_COUNT';
+  assert.deepEqual(areaTransferCall(config, kpi, 'taz')?.target_weights, targetWeights);
+  kpi.spatialScales.taz.areaTransfer!.operator = 'L2Z_QUALITY';
   assert.equal(areaTransferCall(config, kpi, 'taz'), undefined);
 });
 
@@ -540,7 +544,10 @@ test('a source becomes a target-network value only after its operator and weight
   assert.match(sourceTransferIssue(config, src)!, /weight/);
   assert.equal(sourceTransferCall(config, src), undefined);
   transfer.weight = { type: 'dataField', dataSourceId: 'attributes', fieldId: 'w' };
-  assert.match(sourceTransferIssue(config, src)!, /source table/);
+  assert.equal(sourceTransferIssue(config, src), undefined);
+  assert.deepEqual(sourceTransferCall(config, src)?.weight, transfer.weight);
+  transfer.weight.dataSourceId = 'speeds';
+  assert.match(sourceTransferIssue(config, src)!, /source unit/);
   transfer.weight.dataSourceId = value.id;
   assert.equal(sourceTransferIssue(config, src), undefined);
   assert.deepEqual(sourceTransferCall(config, src), {

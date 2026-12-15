@@ -2923,7 +2923,7 @@ export const repairConfig = (input: unknown): RepairResult => {
 
   // Existing singleton networks remain valid. Only v58 and earlier need the TDM migration.
   const compatibleUpgrade = inputSchemaVersion >= 58 && inputSchemaVersion < CURRENT_SCHEMA_VERSION && isRecord(migratedInput);
-  // v68 adds optional overrides. Existing v67 selections already imply the endpoint defaults.
+  // v68 length overrides and v69 weight choices use the existing v67 transfer bindings.
   const needsTransferMigration = !Number.isFinite(inputSchemaVersion) || inputSchemaVersion < TRANSFER_SELECTION_SCHEMA_VERSION;
   const candidate = compatibleUpgrade ? { ...migratedInput, schemaVersion: CURRENT_SCHEMA_VERSION } : migratedInput;
   let current = isCurrentKpiPoolConfig(candidate) ? candidate : undefined;

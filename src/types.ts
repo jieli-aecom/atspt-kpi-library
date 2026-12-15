@@ -26,7 +26,8 @@ export type SpatialUnit = string;
 export const isSpatialUnit = (value: unknown): value is SpatialUnit =>
   typeof value === 'string';
 
-export const CURRENT_SCHEMA_VERSION = 68 as const;
+// Older readers discard cross-table contribution weights and Count share weights.
+export const CURRENT_SCHEMA_VERSION = 69 as const;
 
 export const linkNetworks = ['TDM', 'TMC', 'Rhino', 'OSM'] as const;
 export type LinkNetwork = typeof linkNetworks[number];
@@ -47,7 +48,9 @@ export type TransferFilter = {
 export type TransferSelection = {
   operator?: TransferOperatorId;
   resultLatex?: string;
+  /** Contribution on the source unit, or a named equation for a result transfer. */
   weight?: TransferWeight | null;
+  /** Positive share weight on the target unit for Quantity and Count. */
   targetWeights?: TransferField | null;
   /** Omitted length flags inherit the selected operator's defaults. */
   valueLengthProp?: boolean;

@@ -72,13 +72,14 @@ function fixture() {
       config, kpi, onChange: (value: ResultLinkTransfer) => { kpi.displayTransfer = value; }
     });
     const nodes = editor ? elements(editor.type(editor.props)) : [];
-    const controls = nodes.find(node => node.props.weightOptions);
+    const controls = nodes.find(node => node.type.name === 'OperatorControls');
     const inputs = controls ? elements(controls.type(controls.props)) : [];
     return {
       editor, network: nodes.find(node => node.type === 'select'), input: nodes.find(node => node.type === 'input-picker'),
       operator: inputs.find(node => node.type === 'operator-picker'),
       toggle: (label: string) => inputs.find(node => node.props['aria-label'] === label).props.onClick(),
-      weight: inputs.find(node => node.props.label === 'Weight'), length: lengthSettings(inputs)
+      weight: inputs.find(node => node.props.label === 'Weight' || node.props.label === 'Contribution weight'),
+      share: inputs.find(node => node.props.label === 'Share weight'), length: lengthSettings(inputs)
     };
   };
   return { config, kpi, render };
@@ -96,7 +97,7 @@ test('length settings start collapsed, use operator defaults, and reset independ
   render().length!.radios[1].onChange();
   assert.equal(kpi.displayTransfer?.valueLengthProp, false);
   assert.equal(render().length!.summary, 'Length-Invariant-Value');
-  render().toggle('Add weight');
+  render().toggle('Add contribution weight');
   render().weight.props.onPick({ type: 'equation', leftExpression: 'trips' });
   assert.equal(render().length!.checkbox, undefined);
   choose('L2L_QUALITY');
@@ -141,7 +142,8 @@ for (const group of ['L2L', 'L2Z'] as const) {
     assert.equal(selection()?.inputLatex, 'trips');
     assert.equal(current().weight, undefined);
     current().toggle('Add weight');
-    assert.deepEqual(Array.from(current().weight.props.options, (option: any) => option.name), ['trips', 'Rhino weight']);
+    assert.deepEqual(Array.from(current().weight.props.options, (option: any) => option.name), ['Rhino weight']);
+    assert.deepEqual(Array.from(current().weight.props.equations, (option: any) => option.name), ['trips']);
     const rhinoWeight = { type: 'dataField' as const, dataSourceId: 'Rhino', fieldId: 'w' };
     current().weight.props.onPick(rhinoWeight);
     assert.equal(current().length?.checkbox.checked, false);
@@ -200,7 +202,7 @@ function pointFixture() {
   };
   const render = () => {
     const nodes = elements(editors.SourceTransferEditor({ config, kpi: config.kpis[0], source: citation, onChange: (transfer: KpiDataFieldSource['transfer']) => { citation.transfer = transfer; } }));
-    const controls = nodes.find(node => !!node.props.weightOptions);
+    const controls = nodes.find(node => node.type.name === 'OperatorControls');
     const inputs = elements(controls.type(controls.props));
     const group = inputs.find(node => node.type.name === 'ByPicker');
     const filter = inputs.find(node => node.type.name === 'FilterEditor');
@@ -208,6 +210,8 @@ function pointFixture() {
     const fieldPickers = condition.filter(node => node.props.label === 'Filter field');
     const aliases = condition.filter(node => node.props.onBlur);
     return { picker: group && group.type(group.props).props, operator: inputs.find(node => node.type === 'operator-picker'), length: lengthSettings(inputs),
+      network: nodes.find(node => node.type === 'select'),
+      weight: inputs.find(node => node.props.label === 'Contribution weight'), share: inputs.find(node => node.props.label === 'Share weight'),
       toggle: (label: string) => inputs.find(node => node.props['aria-label'] === label).props.onClick(), fields: fieldPickers[0], alias: aliases[0], fieldPickers, aliases,
       add: condition.find(node => node.props['aria-label'] === 'Add filter field'),
       remove: condition.filter(node => node.props.className === 'mini-icon-button condition-remove-field'),
@@ -218,6 +222,73 @@ function pointFixture() {
   return { config, render, select, citation };
 }
 
+const fieldIds = (picker: any) => Array.from(picker.props.options, ({ weight }: any) => [weight.dataSourceId, weight.fieldId]);
+
+test('citation weights use separate numeric lists for compatible source and target units, independent of Filter and By', () => {
+  const { config, render, citation, select } = pointFixture();
+  const point = config.dataSources[0];
+  const field = point.fields[0];
+  config.dataSources.push({ ...point, id: 'extra', fields: [{ ...field, id: 'count' }] });
+  const osm = config.dataSources.find(t => t.linkNetwork === 'OSM')!;
+  osm.fields.push({ ...field, id: 'id', dataType: 'id' }, { ...field, id: 'list', dataType: 'collection', collectionItemType: 'number' });
+  select('P2L_QUANTITY');
+  assert.equal(render().share, undefined);
+  render().toggle('Add share weight');
+  assert.equal(render().weight, undefined);
+  assert.deepEqual(fieldIds(render().share), [['OSM', 'w']]);
+  render().share.props.onPick(render().share.props.options[0].weight);
+  render().toggle('Add contribution weight');
+  assert.deepEqual(fieldIds(render().weight), [[point.id, 'w'], ['extra', 'count']]);
+  assert.equal(render().weight.props.equations, undefined);
+  render().weight.props.onPick(render().weight.props.options[1].weight);
+  assert.equal(transfers.sourceTransferIssue(config, citation), undefined);
+  assert.equal(transfers.sourceTransferCall(config, citation)?.target_weights?.dataSourceId, osm.id);
+  render().network.props.onChange({ target: { value: 'Rhino' } });
+  assert.equal(citation.transfer?.targetWeights, null);
+  assert.equal(citation.transfer?.weight?.type, 'dataField');
+  assert.deepEqual(fieldIds(render().share), [['Rhino', 'w']]);
+  render().toggle('Remove share weight');
+  assert.equal(transfers.sourceTransferIssue(config, citation), undefined);
+  point.spatialUnit = config.spatialScaleDefinitions.link.name;
+  point.linkNetwork = 'TDM';
+  select('L2L_QUANTITY');
+  config.dataSources.push({ ...point, id: 'same-network', fields: [{ ...field, id: 'volume' }] });
+  assert.deepEqual(fieldIds(render().weight), [[point.id, 'w'], ['same-network', 'volume']]);
+  render().toggle('Add share weight');
+  assert.deepEqual(fieldIds(render().share), [['Rhino', 'w']]);
+});
+
+test('result contributions use the basic network and share weights use OSM or the configured area unit', () => {
+  const { config, render, kpi } = fixture();
+  config.spatialScaleDefinitions.taz.name = 'Traffic district';
+  const field = config.dataSources[0].fields[0];
+  config.dataSources.push({ id: 'districts', name: 'Areas', spatialUnit: 'Traffic district', fieldGroups: [], fields: [
+    field, { ...field, id: 'name', dataType: 'text' }
+  ] }, { id: 'stale', name: 'Old areas', spatialUnit: 'TAZ', fieldGroups: [], fields: [field] });
+  for (const area of [false, true]) {
+    const current = () => render(area);
+    const choose = (label: string) => current().operator.props.onChange(transfers.transferOperators.find(op => op.label === label && op.group === (area ? 'L2Z' : 'L2L')));
+    choose('Quantity');
+    current().toggle('Add contribution weight');
+    current().toggle('Add share weight');
+    assert.deepEqual(fieldIds(current().weight), [['Rhino', 'w']]);
+    assert.deepEqual(fieldIds(current().share), [[area ? 'districts' : 'OSM', 'w']]);
+    assert.equal(current().share.props.equations, undefined);
+    const { weight, share } = current();
+    weight.props.onPick(weight.props.options[0].weight);
+    current().share.props.onPick(share.props.options[0].weight);
+    for (const label of ['Quantity', 'Count']) {
+      choose(label);
+      const call = area ? transfers.areaTransferCall(config, kpi, 'taz') : transfers.displayTransferCall(config, kpi);
+      assert.deepEqual(call?.weight, weight.props.options[0].weight);
+      assert.deepEqual(call?.target_weights, share.props.options[0].weight);
+    }
+    choose('Rate');
+    assert.equal(current().share, undefined);
+    assert.deepEqual(current().weight.props.weight, weight.props.options[0].weight);
+  }
+});
+
 test('source options are hidden initially and compatible choices persist across operators', () => {
   const { render, citation, select } = pointFixture();
   assert.equal(render().picker, undefined);
@@ -227,12 +298,12 @@ test('source options are hidden initially and compatible choices persist across 
   assert.deepEqual(Array.from(options, (option: any) => option.field.id), ['severity']);
   render().picker.onPick(options[0]);
   assert.equal(render().picker.selectionLabel, 'Severity');
-  render().toggle('Add weight');
+  render().toggle('Add contribution weight');
   assert.equal(citation.transfer?.weight, null);
   select('P2L_QUANTITY');
   assert.equal(citation.transfer?.weight, null);
   assert.equal(render().length, undefined);
-  render().toggle('Add target weights');
+  render().toggle('Add share weight');
   assert.equal(citation.transfer?.targetWeights, null);
   select('P2L_MAXIMUM');
   assert.equal(citation.transfer?.weight, undefined);

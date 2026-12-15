@@ -2275,8 +2275,8 @@ function SpatialScaleBadges({
       .find(table => table.id === ref.dataSourceId)?.fields.find(field => field.id === ref.fieldId)?.name;
     const by = transfer.by?.map(fieldName).filter(Boolean).join(', ');
     const length = transferLengthSummary(operator, transfer);
-    return <><span className="scale-operator-label">{operator.group === 'L2L' && 'via '}<TransferBadges operator={operator} /></span>{weightLabel && <> (weight {weightLabel})</>}
-      {transfer.targetWeights && <> · Target weights {fieldName(transfer.targetWeights)}</>}
+    return <><span className="scale-operator-label">{operator.group === 'L2L' && 'via '}<TransferBadges operator={operator} /></span>{weightLabel && <> ({operator.optionalParameters.includes('target_weights') ? 'contribution weight' : 'weight'} {weightLabel})</>}
+      {transfer.targetWeights && <> · Share weight {fieldName(transfer.targetWeights)}</>}
       {length && <> · {length}</>}
       {transfer.filter && <> · Filter <TransferFilterPreview filter={transfer.filter} parts={transferFilterParts(kpi, transfer.filter)} /></>}{by && <> · By {by}</>}</>;
   };
@@ -6735,10 +6735,9 @@ function DataSourceHeader({
                     onClick={() => moveFieldToTable(moveSource.id, moveField.id, target.id)}
                   ><Table2 size={12} aria-hidden="true" /><span>{target.name || 'Untitled table'}</span><small>{target.fields.length} {target.fields.length === 1 ? 'field' : 'fields'}</small></button>)}</div>
                 : <span className="data-source-field-move-empty">No other table has the same spatial unit.</span>}
-            {separated.weights > 0 && <small className="data-source-field-move-note">Choose a new same-table weight for {separated.weights === 1 ? 'one source transfer' : `${separated.weights} source transfers`} after this move.</small>}
             {separated.grouping > 0 && <small className="data-source-field-move-note">Reselect the grouping field for {separated.grouping === 1 ? 'one transfer' : `${separated.grouping} transfers`}.</small>}
             {separated.conditions > 0 && <small className="data-source-field-move-note">Reconnect the affected fields in {separated.conditions === 1 ? 'one transfer filter' : `${separated.conditions} transfer filters`} after this move.</small>}
-            {!separated.weights && !separated.grouping && !separated.conditions && <small className="data-source-field-move-note">{citedCount
+            {!separated.grouping && !separated.conditions && <small className="data-source-field-move-note">{citedCount
               ? `${citedCount} KPI source ${citedCount === 1 ? 'reference' : 'references'} will follow this field. LaTeX and formulas stay unchanged.`
               : 'The field will be appended to the selected table.'}</small>}
           </div>,

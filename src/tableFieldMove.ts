@@ -30,20 +30,17 @@ const staysWithCitation = (inputFieldId: string, citationFieldId: string, movedF
   (inputFieldId === movedFieldId) === (citationFieldId === movedFieldId);
 
 export function separatedTransferFields(config: KpiPoolConfig, tableId: string, fieldId: string) {
-  let weights = 0;
   let grouping = 0;
   let conditions = 0;
   for (const kpi of config.kpis) {
     for (const source of kpi.sources) {
       if (source.type !== 'dataField' || source.dataSourceId !== tableId) continue;
       const transfer = source.transfer;
-      const weight = transfer?.weight;
-      if (weight?.type === 'dataField' && weight.dataSourceId === tableId && !staysWithCitation(weight.fieldId, source.fieldId, fieldId)) weights++;
       if (transfer?.by?.some(ref => ref.fieldId && !staysWithCitation(ref.fieldId, source.fieldId, fieldId))) grouping++;
       if (transfer?.filter?.fields.some(({ field }) => field.fieldId && !staysWithCitation(field.fieldId, source.fieldId, fieldId))) conditions++;
     }
   }
-  return { weights, grouping, conditions };
+  return { grouping, conditions };
 }
 
 /** Move a field and follow its references, preserving expressions and operator choices. */
@@ -96,8 +93,7 @@ export const moveTableField = (
   const isMoved = (ref: { dataSourceId: string; fieldId: string }) =>
     ref.dataSourceId === source.id && ref.fieldId === field.id;
 
-  // Source bindings must stay with the cited value. Result and target bindings
-  // can follow their field across tables on the same layer.
+  // Only Filter and By must stay with the citation. Both weights follow their layer.
   const moveTransfer = <T extends TransferSelection>(transfer: T, citation?: TransferField): T => {
     const move = (ref: TransferField, local = true): TransferField => {
       if (!ref.fieldId) return ref;
@@ -109,7 +105,7 @@ export const moveTableField = (
     };
     let next = transfer;
     if (transfer.weight?.type === 'dataField') {
-      const weight = move(transfer.weight);
+      const weight = move(transfer.weight, false);
       if (weight !== transfer.weight) next = { ...next, weight: weight.fieldId ? weight : null };
     }
     if (transfer.targetWeights) {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import JSZip from 'jszip';
-import { createBlankConfig, createBlankKpi, repairConfig } from '../src/configSchema.ts';
+import { createBlankConfig, createBlankKpi, prepareForExport, repairConfig } from '../src/configSchema.ts';
 import { buildKpiExcelRows, createKpiExcelWorkbook, type KpiExcelColumnKey } from '../src/excelExport.ts';
 import { effectiveKpiSources } from '../src/kpiSourceDependencies.ts';
 import { kpiCatalogChangeAffectsRow } from '../src/kpiCatalogChanges.ts';
@@ -13,7 +13,7 @@ import { buildSystematicJsonExport } from '../src/systematicJsonExport.ts';
 import { resolveTransferInput } from '../src/transferInput.ts';
 import { buildTableSchemaJsonExport } from '../src/tableSchemaJsonExport.ts';
 import { moveTableField, separatedTransferFields } from '../src/tableFieldMove.ts';
-import type { DataSourceField, KpiDataFieldSource, KpiMetric, KpiPoolConfig, LinkNetwork, TransferWeight } from '../src/types.ts';
+import { CURRENT_SCHEMA_VERSION, type DataSourceField, type KpiDataFieldSource, type KpiMetric, type KpiPoolConfig, type LinkNetwork, type TransferWeight } from '../src/types.ts';
 
 const weight = (dataSourceId: string, fieldId: string) => ({ type: 'dataField', dataSourceId, fieldId } as const);
 const field = (id: string, status: DataSourceField['status'] = 'Ready'): DataSourceField => ({
@@ -77,6 +77,36 @@ test('both transfer weights count as table sources in readiness, support, filter
   assert.equal(buildTableSchemaJsonExport(config).PreprocessedConstants.observations.LinkNetwork, 'TMC');
 });
 
+test('schema 68 upgrades preserve weights, and both weight roles survive reload, JSON and Excel', () => {
+  const { config, kpi } = fixture();
+  const original = { targetNetwork: 'TDM' as const, operator: 'L2L_QUANTITY' as const, valueLengthProp: false,
+    weight: weight('observations', 'count'), targetWeights: weight('model', 'travel') };
+  kpi.sources[0].transfer = original;
+  const upgraded = repairConfig({ ...config, schemaVersion: 68 }).config;
+  assert.equal(upgraded.schemaVersion, CURRENT_SCHEMA_VERSION);
+  const source = upgraded.kpis[0].sources[0] as KpiDataFieldSource;
+  assert.deepEqual(source.transfer, original);
+  upgraded.dataSources.find(table => table.id === 'other-observations')!.fields.push(field('volume'));
+  for (const operator of ['L2L_QUANTITY', 'L2L_COUNT'] as const) {
+    const contribution = weight('other-observations', 'volume');
+    const share = weight('model', 'travel');
+    source.transfer = { operator, targetNetwork: 'TDM', weight: contribution, targetWeights: share };
+    const saved = repairConfig(JSON.parse(JSON.stringify(prepareForExport(upgraded)))).config;
+    const metric = saved.kpis[0];
+    assert.deepEqual((metric.sources[0] as KpiDataFieldSource).transfer, source.transfer);
+    const exported = buildSystematicJsonExport(saved, [metric]).KPIs[0].Source[0];
+    assert.equal(exported.type, 'dataField');
+    assert.deepEqual(exported.transfer?.call?.weight, contribution);
+    assert.deepEqual(exported.transfer?.call?.target_weights, share);
+    const [row] = buildKpiExcelRows(saved, [metric], { userGroups: [], useCases: [], performanceAreas: [] });
+    assert.match(row.sourceConflations!, /weight=other-observations\.volume, target_weights=model\.travel/);
+    saved.dataSources.find(table => table.id === 'other-observations')!.linkNetwork = 'Rhino';
+    const invalid = repairConfig(saved).config.kpis[0].sources[0] as KpiDataFieldSource;
+    assert.equal(invalid.transfer?.weight, null);
+    assert.deepEqual(invalid.transfer?.targetWeights, share);
+  }
+});
+
 test('JSON and Excel include length overrides, including false on a Quantity source', () => {
   const { config, kpi } = fixture();
   kpi.sources[0].transfer = { targetNetwork: 'TDM', operator: 'L2L_QUANTITY', valueLengthProp: false };
@@ -128,20 +158,21 @@ test('weights shared with explicit sources count once and equation weights add n
   assert.deepEqual(traceKpiSupport(config, weight('model', 'travel')), []);
 });
 
-test('moving a weight column respects link networks and same-table source weights', () => {
+test('moving a value or its weight preserves bindings between compatible tables', () => {
   const { config } = fixture();
   assert.equal(moveTableField(config, 'observations', 'speed', 'other-model').moved, false);
-  assert.equal(separatedTransferFields(config, 'model', 'travel').weights, 0);
+  assert.deepEqual(separatedTransferFields(config, 'model', 'travel'), { grouping: 0, conditions: 0 });
   const movedDisplay = moveTableField(config, 'model', 'travel', 'other-model');
   assert.equal(movedDisplay.moved, true);
   assert.deepEqual(movedDisplay.config.kpis[0].displayTransfer?.weight, weight('other-model', 'travel'));
   for (const id of ['speed', 'count']) {
-    assert.equal(separatedTransferFields(config, 'observations', id).weights, 1);
+    assert.deepEqual(separatedTransferFields(config, 'observations', id), { grouping: 0, conditions: 0 });
     const result = moveTableField(config, 'observations', id, 'other-observations');
     assert.equal(result.moved, true);
     const source = result.config.kpis[0].sources[0] as KpiDataFieldSource;
     assert.equal(source.transfer?.operator, 'L2L_RATE');
-    assert.equal(source.transfer?.weight, null);
+    assert.deepEqual(source.transfer?.weight, weight(id === 'count' ? 'other-observations' : 'observations', 'count'));
+    assert.deepEqual((repairConfig(result.config).config.kpis[0].sources[0] as KpiDataFieldSource).transfer, source.transfer);
     assert.equal(source.dataSourceId, id === 'speed' ? 'other-observations' : 'observations');
   }
 });

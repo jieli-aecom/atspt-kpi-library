@@ -59,7 +59,7 @@ test('a weighted display transfer shows the destination only while its selected 
   kpi.spatialScales.taz = { ...kpi.spatialScales.taz, applicable: true, areaTransfer: {
     operator: 'L2Z_QUANTITY', weight: { type: 'equation', leftExpression: 'W_{Link}' }
   } };
-  assert.match(text(), /TAZ\s*L2Z Quantity \(weight W_\{Link\}\)/);
+  assert.match(text(), /TAZ\s*L2Z Quantity \(contribution weight W_\{Link\}\)/);
   kpi.spatialScales.taz.applicable = false;
   kpi.description.formulas = [];
   assert.equal(text(), 'TDM Link');

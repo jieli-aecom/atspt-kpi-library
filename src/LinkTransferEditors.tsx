@@ -9,20 +9,24 @@ import { FloatingOptionList } from './FloatingOptionList';
 import { NetworkBadge, TransferBadges } from './TransferBadges';
 import { TransferOperatorPicker } from './TransferOperatorPicker';
 import { TransferInputPicker } from './TransferInputPicker';
-import { areaTransferIssue, displayTransferIssue, fieldKey, lengthFlagLabels, mapFilterIdentifiers, sourceTransferGroup, sourceTransferIssue, supportsAreaTransfer, transferLengthSummary, transferOperators, type TransferGroup, type TransferOperator } from './linkTransfers';
+import {
+  areaTransferIssue, displayTransferIssue, fieldKey, lengthFlagLabels, mapFilterIdentifiers, matchesWeightLayer, sourceTransferGroup,
+  sourceTransferIssue, supportsAreaTransfer, transferLengthSummary, transferOperators, transferWeightLayers,
+  type TransferGroup, type TransferOperator, type WeightLayer
+} from './linkTransfers';
 import { linkNetworks, type AreaTransfer, type TransferFilter, type TransferFilterField, type TransferSelection, type TransferField, type DataSource, type DataSourceField, type KpiDataFieldSource, type KpiMetric, type KpiPoolConfig, type LinkTransfer, type ResultLinkTransfer, type SpatialScaleKey, type TransferWeight } from './types';
 import './linkTransferEditors.css';
 
 type WeightOption = { weight: TransferWeight; name: string; detail: string };
 type TransferChange = (transfer: LinkTransfer | undefined) => void;
 
-function fieldOptions(config: KpiPoolConfig, tables: DataSource[]): WeightOption[] {
-  return tables.flatMap((table) => {
+function fieldOptions(config: KpiPoolConfig, layer: WeightLayer): WeightOption[] {
+  return config.dataSources.filter(table => matchesWeightLayer(table, layer)).flatMap((table) => {
     const group = config.dataSourceGroups.find((group) => group.itemIds.includes(table.id));
     const detail = [group?.name, table.name].filter(Boolean).join(' · ');
     return table.fields.filter(field => field.dataType === 'number').map((field) => ({
       weight: { type: 'dataField' as const, dataSourceId: table.id, fieldId: field.id },
-      name: field.name,
+      name: field.name.trim() || field.id,
       detail
     }));
   });
@@ -47,9 +51,10 @@ const weightKey = (weight: TransferWeight) => JSON.stringify(weight.type === 'da
   : [weight.type, weight.leftExpression]);
 
 function TransferFieldPicker<T extends { name: string; detail: string }>({
-  label, placeholder, options, keyOf, selectedKeys, selectionLabel, emptyMessage, onPick, grouping, description
+  label, placeholder, options, keyOf, selectedKeys, selectionLabel, emptyMessage, onPick, grouping, description, labelExtra
 }: {
   label: string;
+  labelExtra?: ReactNode;
   grouping?: boolean;
   description?: string;
   placeholder: string;
@@ -90,7 +95,8 @@ function TransferFieldPicker<T extends { name: string; detail: string }>({
   return <div className="link-transfer-field link-transfer-field-picker" data-option={grouping ? 'by' : undefined} onBlur={(event) => {
     if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false);
   }}>
-    <label htmlFor={inputId}>{grouping && <Layers size={11} aria-hidden="true" />}{label}</label>
+    {labelExtra ? <div className="transfer-weight-heading"><label htmlFor={inputId}>{label}</label>{labelExtra}</div>
+      : <label htmlFor={inputId}>{grouping && <Layers size={11} aria-hidden="true" />}{label}</label>}
     <div className="source-table-quick-input" ref={anchorRef} title={selectionLabel || undefined}>
       <Search size={12} aria-hidden="true" />
       <input id={inputId} ref={inputRef} role="combobox" autoComplete="off" spellCheck={false} aria-autocomplete="list" aria-expanded={open}
@@ -136,14 +142,32 @@ function TransferFieldPicker<T extends { name: string; detail: string }>({
   </div>;
 }
 
-function WeightPicker({ label, placeholder, options, weight, onPick }: {
-  label: string; placeholder: string; options: WeightOption[]; weight?: TransferWeight; onPick: (value: TransferWeight) => void;
+function WeightPicker({ label, layer, options, equations, weight, onPick }: {
+  label: string; layer: WeightLayer; options: WeightOption[]; equations?: WeightOption[];
+  weight?: TransferWeight; onPick: (value: TransferWeight | null) => void;
 }) {
+  const [useEquation, setUseEquation] = useState(false);
+  const equation = weight ? weight.type === 'equation' : useEquation && !!equations?.length;
+  const choices = equation ? equations ?? [] : options;
+  const unit = [layer.network, layer.unit].filter(Boolean).join(' ');
+  const emptyMessage = equation ? 'No equation outputs available.' : `No numeric fields on ${unit} tables.`;
+  const placeholder = equation ? 'Search equation outputs…' : `Search ${unit} fields…`;
   const key = weight && weightKey(weight);
-  const selected = options.find(option => weightKey(option.weight) === key);
-  return <TransferFieldPicker label={label} placeholder={placeholder} options={options} keyOf={option => weightKey(option.weight)}
+  const selected = choices.find(option => weightKey(option.weight) === key);
+  return <TransferFieldPicker label={label} labelExtra={<>
+    <span>{layer.network && <NetworkBadge network={layer.network} />} {layer.unit}</span>
+    {!!equations?.length && <select aria-label="Contribution weight type" value={equation ? 'equation' : 'field'}
+      onChange={event => {
+        setUseEquation(event.currentTarget.value === 'equation');
+        if (weight) onPick(null);
+      }}>
+      <option value="field">Field</option>
+      <option value="equation">Equation</option>
+    </select>}
+  </>} placeholder={choices.length ? placeholder : emptyMessage}
+    options={choices} keyOf={option => weightKey(option.weight)}
     selectedKeys={new Set(selected && key ? [key] : [])} selectionLabel={selected ? `${selected.name} · ${selected.detail}` : ''}
-    emptyMessage="No weights available." onPick={option => onPick(option.weight)} />;
+    emptyMessage={emptyMessage} onPick={option => onPick(option.weight)} />;
 }
 
 type FieldOption = { field: DataSourceField; ref: TransferField; name: string; detail: string };
@@ -362,24 +386,26 @@ function TransferLengthSettings({ operator, transfer, onChange }: {
   </details>;
 }
 
-function OperatorControls({ group, transfer, onChange, tables, targets, weightOptions, source, config, kpi }: {
+function OperatorControls({ group, transfer, onChange, tables, layers, source, config, kpi }: {
   kpi: KpiMetric;
   group: TransferGroup;
   config: KpiPoolConfig;
   transfer: TransferSelection;
   onChange: (selection: TransferSelection) => void;
   tables: DataSource[];
-  targets: DataSource[];
-  weightOptions: () => WeightOption[];
+  layers: ReturnType<typeof transferWeightLayers>;
   source?: KpiDataFieldSource;
 }) {
   const numericSource = !source || tables[0].fields.find(field => field.id === source.fieldId)?.dataType === 'number';
   const selected = transferOperators.find(entry => entry.group === group && entry.id === transfer.operator);
   const { weight, targetWeights, by, filter } = transfer;
+  const hasShare = selected?.optionalParameters.includes('target_weights');
+  const weightLabel = hasShare ? 'Contribution weight' : 'Weight';
   const hasPickers = weight !== undefined || targetWeights !== undefined || by !== undefined;
-  const option = (key: 'weight' | 'targetWeights' | 'by' | 'filter', label: string) => {
+  const option = (key: 'weight' | 'targetWeights' | 'by' | 'filter', label: string, title?: string) => {
     const enabled = transfer[key] !== undefined;
-    return <button type="button" data-option={key} className={`link-transfer-action transfer-option${key === 'weight' ? ' primary-weight' : ''}`}
+    return <button type="button" data-option={key} title={title}
+      className={`link-transfer-action transfer-option${key === 'weight' || key === 'targetWeights' ? ' primary-weight' : ''}`}
       aria-pressed={enabled} aria-label={`${enabled ? 'Remove' : 'Add'} ${label.toLowerCase()}`} onClick={() => {
         const next = { ...transfer };
         if (enabled) {
@@ -405,18 +431,23 @@ function OperatorControls({ group, transfer, onChange, tables, targets, weightOp
     }} />
     {selected && <div className="transfer-options" role="group" aria-label="Optional arguments">
       {option('filter', 'Filter')}
-      {selected.optionalParameters.includes('weight') && option('weight', 'Weight')}
-      {selected.optionalParameters.includes('target_weights') && option('targetWeights', 'Target weights')}
+      {selected.optionalParameters.includes('weight') && option('weight', weightLabel, 'Controls how much each source contributes.')}
+      {hasShare && option('targetWeights', 'Share weight', 'Splits contributions across overlapping targets using positive target values.')}
       {option('by', 'By')}
     </div>}
     {(hasPickers || filter) && <div className="transfer-arguments">
       {filter && <FilterEditor kpi={kpi} tables={tables} filter={filter} update={filter => onChange({ ...transfer, filter })} />}
       {hasPickers && <div className="transfer-pickers">
-        {weight !== undefined && <WeightPicker label="Weight" placeholder={source ? 'Search numeric fields…' : 'Search fields or equation outputs…'}
-          options={weightOptions()} weight={weight ?? undefined} onPick={weight => onChange({ ...transfer, weight })} />}
-        {targetWeights !== undefined && <WeightPicker label="Target weights" placeholder="Search target fields…"
-          options={fieldOptions(config, targets)} weight={targetWeights ?? undefined} onPick={ref => {
-            if (ref.type === 'dataField') onChange({ ...transfer, targetWeights: ref });
+        {weight !== undefined && <WeightPicker label={weightLabel} layer={layers.contribution}
+          options={fieldOptions(config, layers.contribution)} equations={source ? undefined : formulaOptions(kpi)}
+          weight={weight ?? undefined} onPick={weight => {
+            const next = { ...transfer, weight };
+            if (!weight) delete next.weightLengthProp;
+            onChange(next);
+          }} />}
+        {targetWeights !== undefined && <WeightPicker label="Share weight" layer={layers.share}
+          options={fieldOptions(config, layers.share)} weight={targetWeights ?? undefined} onPick={ref => {
+            if (ref?.type === 'dataField') onChange({ ...transfer, targetWeights: ref });
           }} />}
         {by && <ByPicker config={config} tables={tables} by={by} onPick={field => onChange({ ...transfer, by: [field] })} />}
       </div>}
@@ -459,15 +490,18 @@ export function SourceTransferEditor({ config, kpi, source, onChange }: {
           <span>Target network</span>
           <select data-network={target} value={target ?? ''} onChange={(event) => {
             const targetNetwork = targetOptions.find((network) => network === event.target.value);
-            if (targetNetwork) onChange({ ...transfer, targetNetwork });
+            if (targetNetwork) {
+              const next = { ...transfer, targetNetwork };
+              if (next.targetWeights && targetNetwork !== target) next.targetWeights = null;
+              onChange(next);
+            }
           }}>
             <option value="" disabled>Choose network…</option>
             {targetOptions.map((network) => <option key={network} value={network} data-network={network}>{network} Link</option>)}
           </select>
         </label>
         {target && transfer && <OperatorControls config={config} kpi={kpi} group={group} transfer={transfer} tables={[table]} source={source}
-          targets={config.dataSources.filter(t => t.linkNetwork === target && sourceTransferGroup(config, t) === 'L2L')}
-          onChange={selection => onChange({ targetNetwork: target, ...selection })} weightOptions={() => fieldOptions(config, [table])} />}
+          layers={transferWeightLayers(config, table, target)} onChange={selection => onChange({ targetNetwork: target, ...selection })} />}
       </div>
       {issue && <div className="link-transfer-issue" role="status">{issue}</div>}
     </div>}
@@ -478,7 +512,7 @@ function ResultTransferEditor({ config, kpi, group, target, transfer, issue, onC
   config: KpiPoolConfig;
   kpi: KpiMetric;
   group: 'L2L' | 'L2Z';
-  target: string;
+  target: 'OSM' | SpatialScaleKey;
   transfer: AreaTransfer;
   issue?: string;
   onChange: (selection: AreaTransfer) => void;
@@ -487,11 +521,11 @@ function ResultTransferEditor({ config, kpi, group, target, transfer, issue, onC
 }) {
   const network = kpi.linkNetwork;
   const area = group === 'L2Z';
-  const tables = config.dataSources.filter(table => table.linkNetwork === network && sourceTransferGroup(config, table) === 'L2L');
-  const targets = config.dataSources.filter(table => area ? table.spatialUnit === target :
-    table.linkNetwork === 'OSM' && sourceTransferGroup(config, table) === 'L2L');
+  const layers = transferWeightLayers(config, network, target);
+  const tables = config.dataSources.filter(table => matchesWeightLayer(table, layers.contribution));
+  const targetLabel = target === 'OSM' ? target : config.spatialScaleDefinitions[target].name;
   const linkLabel = config.spatialScaleDefinitions.link.name;
-  return <div className={area ? 'spatial-scale-formula-body link-transfer-area' : 'link-transfer-display'} role="group" aria-label={area ? `${target} link-to-zone transfer` : 'OSM display transfer'}>
+  return <div className={area ? 'spatial-scale-formula-body link-transfer-area' : 'link-transfer-display'} role="group" aria-label={area ? `${targetLabel} link-to-zone transfer` : 'OSM display transfer'}>
     <div className="link-transfer-heading">
       {!area && <strong><NetworkBadge network="OSM" /> display transfer</strong>}
       <TransferInputPicker config={config} kpi={kpi} inputLatex={transfer.inputLatex} renderInputLatex={renderInputLatex}
@@ -499,12 +533,12 @@ function ResultTransferEditor({ config, kpi, group, target, transfer, issue, onC
       <span>
         {network && <><NetworkBadge network={network} /> {linkLabel}</>}
         <ArrowRight size={12} aria-label="to" />
-        {area ? target : <><NetworkBadge network="OSM" /> {linkLabel}</>}
+        {area ? targetLabel : <><NetworkBadge network="OSM" /> {linkLabel}</>}
       </span>
     </div>
     <div className="link-transfer-controls">
-      {network && <OperatorControls config={config} kpi={kpi} key={network} group={group} transfer={transfer} tables={tables} targets={targets}
-        onChange={onChange} weightOptions={() => [...formulaOptions(kpi), ...fieldOptions(config, tables)]} />}
+      {network && <OperatorControls config={config} kpi={kpi} key={network} group={group} transfer={transfer} tables={tables}
+        layers={layers} onChange={onChange} />}
     </div>
     {issue && <div className="link-transfer-issue" role="status">{issue}</div>}
     {transfer.operator && !issue ? children : null}
@@ -534,6 +568,6 @@ export function AreaTransferEditor({ config, kpi, scale, onChange, renderInputLa
 }) {
   const transfer = kpi.spatialScales[scale].areaTransfer;
   if (!transfer || !supportsAreaTransfer(kpi, scale)) return null;
-  return <ResultTransferEditor config={config} kpi={kpi} group="L2Z" target={config.spatialScaleDefinitions[scale].name}
+  return <ResultTransferEditor config={config} kpi={kpi} group="L2Z" target={scale}
     transfer={transfer} issue={areaTransferIssue(config, kpi, scale)} onChange={onChange} renderInputLatex={renderInputLatex}>{children}</ResultTransferEditor>;
 }

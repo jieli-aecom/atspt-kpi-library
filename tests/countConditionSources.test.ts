@@ -70,7 +70,7 @@ test('moving either side of a conditional count preserves its predicate as an un
   citation.transfer = { ...citation.transfer!, operator: 'P2L_COUNT', by: [ref('severity')] };
   assert.ok(sourceTransferCall(config, citation), 'the predicate was fully bound before the move');
   for (const id of ['severity', 'event']) {
-    assert.deepEqual(separatedTransferFields(config, 'events', id), { conditions: 1, grouping: 1, weights: 0 });
+    assert.deepEqual(separatedTransferFields(config, 'events', id), { conditions: 1, grouping: 1 });
     const moved = moveTableField(config, 'events', id, 'new');
     assert.ok(moved.moved);
     const next = moved.config.kpis[0].sources[0] as KpiDataFieldSource;
