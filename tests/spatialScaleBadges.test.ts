@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
+import { badges } from './transferBadges.ts';
 import { createBlankConfig, createBlankKpi } from '../src/configSchema.ts';
 import { areaTransferIssue, displayTransferCall } from '../src/linkTransfers.ts';
 import { operatorById } from '../src/sourceLinkTransfers.ts';
@@ -17,7 +18,7 @@ const compiled = ts.transpileModule(`${component}\nSpatialScaleBadges;`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React }
 }).outputText;
 const SpatialScaleBadges = runInNewContext(compiled, {
-  React, spatialScaleKeys, displayTransferCall, areaTransferIssue, operatorById,
+  ...badges, React, spatialScaleKeys, displayTransferCall, areaTransferIssue, operatorById,
   InteractiveFormulaPreview: ({ item }: { item: { rightExpression: string } }) => React.createElement('math', null, item.rightExpression)
 });
 
@@ -27,9 +28,9 @@ function fixture() {
   kpi.linkNetwork = 'TDM';
   kpi.spatialScales.link.applicable = true;
   kpi.spatialScales.link.isBasicUnit = true;
-  const text = () => renderToStaticMarkup(React.createElement(SpatialScaleBadges, { config, kpi }))
-    .replace(/<[^>]*>/g, '');
-  return { config, kpi, text };
+  const html = () => renderToStaticMarkup(React.createElement(SpatialScaleBadges, { config, kpi }));
+  const text = () => html().replace(/<[^>]*>/g, '');
+  return { config, kpi, text, html };
 }
 
 test('a migrated link badge adds the OSM destination and readable operator only once a transfer is configured', () => {
@@ -39,7 +40,7 @@ test('a migrated link badge adds the OSM destination and readable operator only 
   kpi.displayTransfer = { targetNetwork: 'OSM' };
   assert.equal(text(), 'TDM Link');
   kpi.displayTransfer.operator = 'L2L_QUALITY';
-  assert.equal(text(), 'TDM Link to OSM Link via Quality');
+  assert.equal(text(), 'TDM Link to OSM Link via L2L Quality');
 });
 
 test('a weighted display transfer shows the destination only while its selected weight is available', () => {
@@ -51,11 +52,11 @@ test('a weighted display transfer shows the destination only while its selected 
   kpi.description.formulas = [{ name: '', items: [{
     tag: '', formula: 'W_{Link} = 1', leftExpression: 'W_{Link}', rightExpression: '1', generalExplanation: '', terms: []
   }] }];
-  assert.equal(text(), 'TDM Link to OSM Link via Quality (weight W_{Link})');
+  assert.equal(text(), 'TDM Link to OSM Link via L2L Quality (weight W_{Link})');
   kpi.spatialScales.taz = { ...kpi.spatialScales.taz, applicable: true, areaTransfer: {
     operator: 'L2Z_QUANTITY', weight: { type: 'equation', leftExpression: 'W_{Link}' }
   } };
-  assert.match(text(), /TAZ\s*Quantity \(weight W_\{Link\}\)/);
+  assert.match(text(), /TAZ\s*L2Z Quantity \(weight W_\{Link\}\)/);
   kpi.spatialScales.taz.applicable = false;
   kpi.description.formulas = [];
   assert.equal(text(), 'TDM Link');
@@ -75,7 +76,7 @@ test('the configured link scale name follows the single basic network through di
   kpi.linkNetwork = 'Rhino';
   assert.equal(text(), 'Rhino Segment');
   kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_QUALITY' };
-  assert.equal(text(), 'Rhino Segment to OSM Segment via Quality');
+  assert.equal(text(), 'Rhino Segment to OSM Segment via L2L Quality');
 });
 
 test('brief summaries show readable unweighted operators alongside their existing result previews', () => {
@@ -83,8 +84,8 @@ test('brief summaries show readable unweighted operators alongside their existin
   kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_QUANTITY', resultLatex: 'x_o', postExpression: 'x_o/100' };
   kpi.spatialScales.taz = { ...kpi.spatialScales.taz, applicable: true,
     areaTransfer: { operator: 'L2Z_QUALITY', resultLatex: 'x_t' } };
-  assert.match(text(), /TDM Link to OSM Link via Quantity\s*x_o\/100/);
-  assert.match(text(), /TAZ\s*Quality\s*x_t/);
+  assert.match(text(), /TDM Link to OSM Link via L2L Quantity\s*x_o\/100/);
+  assert.match(text(), /TAZ\s*L2Z Quality\s*x_t/);
   assert.doesNotMatch(text(), /L2L_|L2Z_|\(weight /);
 });
 
@@ -101,9 +102,20 @@ test('both transfer summaries show the selected weight field by its current name
   const weight = { type: 'dataField' as const, dataSourceId: 'network-table', fieldId: field.id };
   kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_QUALITY', weight };
   kpi.spatialScales.taz = { ...kpi.spatialScales.taz, applicable: true, areaTransfer: { operator: 'L2Z_QUALITY', weight } };
-  assert.match(text(), /TDM Link to OSM Link via Quality \(weight Vehicle miles\)/);
-  assert.match(text(), /TAZ\s*Quality \(weight Vehicle miles\)/);
+  assert.match(text(), /TDM Link to OSM Link via L2L Quality \(weight Vehicle miles\)/);
+  assert.match(text(), /TAZ\s*L2Z Quality \(weight Vehicle miles\)/);
   field.name = 'Truck miles';
   assert.equal(text().split('(weight Truck miles)').length - 1, 2);
   assert.doesNotMatch(text(), /Vehicle miles|TDM volumes|weight-field/);
+});
+
+test('networks, transfer types and operators have distinct, reusable labels in compact summaries', () => {
+  const { kpi, html } = fixture();
+  kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_COUNT' };
+  kpi.spatialScales.taz = { ...kpi.spatialScales.taz, applicable: true, areaTransfer: { operator: 'L2Z_COUNT' } };
+  const markup = html();
+  for (const network of ['TDM', 'OSM']) assert.ok(markup.includes(`class="network-badge" data-network="${network}">${network}</span>`));
+  for (const group of ['L2L', 'L2Z']) assert.ok(markup.includes(`class="transfer-type-badge" data-transfer-type="${group}"`));
+  assert.equal(markup.match(/class="operator-badge"/g)?.length, 2);
+  assert.equal(markup.match(/aria-hidden="true" data-symbol="#"/g)?.length, 2);
 });

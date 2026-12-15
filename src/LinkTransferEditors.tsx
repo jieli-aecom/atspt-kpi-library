@@ -5,6 +5,7 @@ import { groupLabelLatex } from './transferGrouping';
 import { latexReplacer } from './globalDefinitions';
 import { uniqueTransferLatex } from './sourceTransferSymbols';
 import { FloatingOptionList } from './FloatingOptionList';
+import { NetworkBadge, TransferBadges } from './TransferBadges';
 import { TransferOperatorPicker } from './TransferOperatorPicker';
 import { TransferInputPicker } from './TransferInputPicker';
 import { areaTransferIssue, displayTransferIssue, fieldKey, mapFilterIdentifiers, sourceTransferGroup, sourceTransferIssue, supportsAreaTransfer, transferOperators, type TransferGroup } from './linkTransfers';
@@ -344,7 +345,9 @@ export function SourceTransferEditor({ config, source, onChange }: {
   if (!group || (group === 'L2L' && !table.linkNetwork)) return null;
   const targetOptions = linkNetworks.filter((network) => group !== 'L2L' || network !== table.linkNetwork);
   const target = targetOptions.find((entry) => entry === transfer?.targetNetwork);
-  const toggleLabel = !transfer ? 'Conflate source…' : issue ? 'Complete source transfer' : `Transfer · ${transfer.operator}`;
+  const operator = transferOperators.find(entry => entry.id === transfer?.operator);
+  const toggleLabel = !transfer ? 'Conflate source…' : issue || !operator ? 'Complete source transfer'
+    : <>Transfer <TransferBadges operator={operator} /></>;
   return <div className="link-transfer-source" onClick={(event) => event.stopPropagation()}>
     <div className="link-transfer-bar">
       <button type="button" aria-expanded={expanded} aria-controls={panelId}
@@ -358,12 +361,12 @@ export function SourceTransferEditor({ config, source, onChange }: {
       <div className="link-transfer-controls">
         <label className="link-transfer-field link-transfer-target">
           <span>Target network</span>
-          <select value={target ?? ''} onChange={(event) => {
+          <select data-network={target} value={target ?? ''} onChange={(event) => {
             const targetNetwork = targetOptions.find((network) => network === event.target.value);
             if (targetNetwork) onChange({ ...transfer, targetNetwork });
           }}>
             <option value="" disabled>Choose network…</option>
-            {targetOptions.map((network) => <option key={network} value={network}>{network} Link</option>)}
+            {targetOptions.map((network) => <option key={network} value={network} data-network={network}>{network} Link</option>)}
           </select>
         </label>
         {target && transfer && <OperatorControls config={config} group={group} transfer={transfer} tables={[table]} source={source}
@@ -391,14 +394,17 @@ function ResultTransferEditor({ config, kpi, group, target, transfer, issue, onC
   const tables = config.dataSources.filter(table => table.linkNetwork === network && sourceTransferGroup(config, table) === 'L2L');
   const targets = config.dataSources.filter(table => area ? table.spatialUnit === target :
     table.linkNetwork === 'OSM' && sourceTransferGroup(config, table) === 'L2L');
-  const title = area ? 'Link-to-zone transfer' : 'OSM display transfer';
   const linkLabel = config.spatialScaleDefinitions.link.name;
-  return <div className={area ? 'spatial-scale-formula-body link-transfer-area' : 'link-transfer-display'} role="group" aria-label={area ? `${target} link-to-zone transfer` : title}>
+  return <div className={area ? 'spatial-scale-formula-body link-transfer-area' : 'link-transfer-display'} role="group" aria-label={area ? `${target} link-to-zone transfer` : 'OSM display transfer'}>
     <div className="link-transfer-heading">
-      {!area && <strong>{title}</strong>}
+      {!area && <strong><NetworkBadge network="OSM" /> display transfer</strong>}
       <TransferInputPicker config={config} kpi={kpi} inputLatex={transfer.inputLatex} renderInputLatex={renderInputLatex}
         onChange={inputLatex => onChange({ ...transfer, inputLatex })} />
-      <span>{network ? `${network} ${linkLabel}` : ''} <ArrowRight size={12} aria-label="to" /> {target}</span>
+      <span>
+        {network && <><NetworkBadge network={network} /> {linkLabel}</>}
+        <ArrowRight size={12} aria-label="to" />
+        {area ? target : <><NetworkBadge network="OSM" /> {linkLabel}</>}
+      </span>
     </div>
     <div className="link-transfer-controls">
       {network && <OperatorControls config={config} key={network} group={group} transfer={transfer} tables={tables} targets={targets}
@@ -417,7 +423,7 @@ export function DisplayTransferEditor({ config, kpi, onChange, renderInputLatex,
   children?: ReactNode;
 }) {
   if (!kpi.spatialScales.link.applicable || !kpi.spatialScales.link.isBasicUnit || !kpi.linkNetwork || kpi.linkNetwork === 'OSM') return null;
-  return <ResultTransferEditor config={config} kpi={kpi} group="L2L" target={`OSM ${config.spatialScaleDefinitions.link.name}`}
+  return <ResultTransferEditor config={config} kpi={kpi} group="L2L" target="OSM"
     transfer={kpi.displayTransfer ?? {}} issue={displayTransferIssue(config, kpi)} renderInputLatex={renderInputLatex}
     onChange={(selection) => onChange({ targetNetwork: 'OSM', ...selection })}>{children}</ResultTransferEditor>;
 }

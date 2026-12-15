@@ -1,0 +1,70 @@
+/* Native network selectors and the diagram share the palette of the inline labels. */
+[data-network="TDM"]   { --network-ink: #174c9d; --network-tint: #e1ecff; --network-light: #accfff; }
+[data-network="TMC"]   { --network-ink: #822257; --network-tint: #fbe4f1; --network-light: #ffc5e4; }
+[data-network="Rhino"] { --network-ink: #8b410a; --network-tint: #ffebd4; --network-light: #ffd194; }
+[data-network="OSM"]   { --network-ink: #056255; --network-tint: #d4f3eb; --network-light: #8ff3d8; }
+
+.network-badge[data-network],
+select[data-network],
+select option[data-network] {
+  font-weight: 750;
+  letter-spacing: .025em;
+  background-color: var(--network-tint);
+  color: var(--network-ink);
+}
+
+tspan.network-badge { fill: var(--network-light); }
+
+span.network-badge,
+.transfer-type-badge,
+span.operator-badge {
+  display: inline-block;
+  box-sizing: border-box;
+  vertical-align: baseline;
+  white-space: nowrap;
+  font-size: max(10px, 1em);
+  line-height: 1.35;
+  text-transform: none;
+}
+
+span.network-badge {
+  border-radius: 999px;
+  padding: 0 5px;
+}
+
+span.transfer-type-badge {
+  padding: 0 3px;
+  border: 1px solid;
+  border-radius: 3px;
+  font-family: ui-monospace, Consolas, monospace;
+  font-weight: 700;
+  letter-spacing: .04em;
+  line-height: 1.2;
+  background: #fff;
+}
+
+[data-transfer-type="P2L"] { color: #875017; border-color: #d6ab7d; }
+[data-transfer-type="L2L"] { color: #1d5877; border-color: #8bb6cb; }
+[data-transfer-type="L2Z"] { color: #31644a; border-color: #94bba5; }
+
+span.operator-badge {
+  padding: 0 4px;
+  border-radius: 3px;
+  background: #eeeafb;
+  color: #503688;
+  font-weight: 650;
+}
+
+.operator-badge [data-symbol]::before {
+  content: attr(data-symbol);
+  margin-right: 3px;
+  font-weight: 800;
+}
+
+.transfer-badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
+  gap: 2px 3px;
+  align-items: baseline;
+}

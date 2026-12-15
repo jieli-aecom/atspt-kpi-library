@@ -3,7 +3,9 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
+import { badges } from './transferBadges.ts';
 import { createBlankConfig, createBlankKpi } from '../src/configSchema.ts';
 import { defaultTransferInputLatex, resolveTransferInput, transferInputOptions } from '../src/linkTransfers.ts';
 
@@ -23,7 +25,7 @@ function fixture(initial?: string) {
   let slot = 0;
   const states: any[] = [];
   const component = runInNewContext(compiled, {
-    React, FloatingOptionList: 'popup', InlineMath: 'inline-math', Check: 'svg', Search: 'svg', ChevronDown: 'svg',
+    ...badges, React, FloatingOptionList: 'popup', InlineMath: 'inline-math', Check: 'svg', Search: 'svg', ChevronDown: 'svg',
     defaultTransferInputLatex, resolveTransferInput, transferInputOptions,
     useRef: () => ({ current: null }), useEffect: () => {}, useId: () => 'id',
     useState: (initialValue: any) => {
@@ -54,7 +56,7 @@ function fixture(initial?: string) {
   };
   const key = (key: string) => render().search.props.onKeyDown({ key, nativeEvent: {}, preventDefault() {}, stopPropagation() {} });
   const query = (text: string) => render().search.props.onChange({ target: { value: text } });
-  return { kpi, latex, render, key, query, selected: () => value, changes: () => changes };
+  return { config, kpi, latex, render, key, query, selected: () => value, changes: () => changes };
 }
 
 test('preview follows the last output, accepts exact pasted LaTeX, and resets explicitly', () => {
@@ -119,4 +121,25 @@ test('unknown and duplicate names stay explicit, and missing defaults have disti
   assert.equal(render().empty, 'No equation output');
   kpi.description.formulas = [];
   assert.equal(render().empty, 'Calculated KPI');
+});
+
+test('the original and conflated networks are searchable and badged separately from the input notation', () => {
+  const { config, kpi, render, query, selected } = fixture();
+  config.dataSources = [{
+    id: 'table', name: 'Flows', spatialUnit: 'Link', linkNetwork: 'Rhino', fieldGroups: [],
+    fields: [{ id: 'flow', name: 'Flow', status: 'Ready', meaning: '', details: '', preprocessingNeeded: false,
+      preferredLatex: 'q', dataType: 'number', valueUnit: '', options: [] }]
+  }];
+  kpi.sources = [{ type: 'dataField', dataSourceId: 'table', id: 'source', fieldId: 'flow', latex: 'q',
+    transfer: { targetNetwork: 'TMC', operator: 'L2L_QUANTITY', resultLatex: 'v' } }];
+  render().button.props.onClick();
+  for (const [role, network] of [['Original', 'Rhino'], ['Conflated', 'TMC']]) {
+    query(`${network} Link`);
+    const { details } = render();
+    assert.equal(details.length, 1);
+    const markup = renderToStaticMarkup(details[0]);
+    assert.ok(markup.includes(`${role} · <span class="network-badge" data-network="${network}">${network}</span> Link`));
+  }
+  render().options[0].props.onClick();
+  assert.equal(selected(), 'v');
 });

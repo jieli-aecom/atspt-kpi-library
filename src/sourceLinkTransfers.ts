@@ -109,9 +109,14 @@ export const citationTransferIssue = (config: Pick<KpiPoolConfig, 'spatialScaleD
     id => config.dataSources.find(t => t.id === id && t.linkNetwork === transfer.targetNetwork && sourceTransferGroup(config, t) === 'L2L'));
 };
 
+export const sourceSpatialUnit = (config: ScaleConfig, table?: DataSource) => ({
+  unit: sourceTableUnit(table),
+  network: sourceTransferGroup(config, table) === 'L2L' ? table?.linkNetwork : undefined
+});
+
 export const sourceSpatialLabel = (config: KpiPoolConfig, table?: DataSource, transfer?: LinkTransfer, fieldId?: string): string => {
-  const unit = sourceTableUnit(table);
-  const label = sourceTransferGroup(config, table) === 'L2L' && table?.linkNetwork ? `${table.linkNetwork} ${unit}` : unit;
+  const { unit, network } = sourceSpatialUnit(config, table);
+  const label = network ? `${network} ${unit}` : unit;
   return transfer && !citationTransferIssue(config, table, transfer, fieldId)
     ? `${label} conflated to ${transfer.targetNetwork} ${config.spatialScaleDefinitions.link.name}`
     : label;

@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
+import { badges } from './transferBadges.ts';
 import { createBlankConfig } from '../src/configSchema.ts';
 import { sourceTransferDimensions } from '../src/transferGrouping.ts';
 import { fieldFlagTone } from '../src/fieldFlags.ts';
@@ -24,7 +25,7 @@ const compiled = ts.transpileModule(`${metadata}
   })`, { compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React } }).outputText;
 const inert = () => null;
 const selectedRow = runInNewContext(compiled, {
-  React, sourceTransferDimensions, fieldFlagTone, sourceSpatialLabel, sourceTransferIssue, isScenarioTable, citationFormulaOptions,
+  ...badges, React, sourceTransferDimensions, fieldFlagTone, sourceSpatialLabel, sourceTransferIssue, isScenarioTable, citationFormulaOptions,
   selectionGroups: [], unusedSourceIds: new Set(), transientHighlightedSourceId: undefined, filterMode: false, fieldOwner: undefined,
   sourceItemTooltip: inert, viewSourceDimensionDomain: inert, ViewDomainButton: inert, DebouncedInput: inert,
   FieldFlags: inert, InlineMath: inert, Eye: inert, Trash2: inert, SourceTransferEditor: inert

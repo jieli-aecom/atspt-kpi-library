@@ -4,6 +4,7 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import React from 'react';
 import ts from 'typescript';
+import { badges } from './transferBadges.ts';
 import { createBlankConfig, createBlankKpi } from '../src/configSchema.ts';
 import { genericSpatialUnits, spatialScaleDefinitionKeys, spatialScaleKeys, type KpiMetric, type KpiPoolConfig } from '../src/types.ts';
 import { scenarioFormulaTokens } from '../src/scenarios.ts';
@@ -40,7 +41,7 @@ function mount({ expanded = false, focused = false, limit = 8, width = 300, scro
   const commits: unknown[] = [];
   let pendingCommit: (() => void) | undefined;
   const render = runInNewContext(compiled, {
-    React, testExpanded: expanded, testFocused: focused, testLimit: limit, spatialScaleKeys, spatialScaleDefinitionKeys, genericSpatialUnits,
+    ...badges, React, testExpanded: expanded, testFocused: focused, testLimit: limit, spatialScaleKeys, spatialScaleDefinitionKeys, genericSpatialUnits,
     scenarioFormulaTokens, citationFormulaOptions, groupedTransferNotation, groupLabelLatex, textInputDebounceMs: 250,
     formulaFieldDomains: () => [{ key: 'mode', name: 'Mode', options: ['Walk', 'Car'] }],
     formulaDimensions: () => [{ name: 'Year', options: ['2026'] }],

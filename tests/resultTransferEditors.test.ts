@@ -4,6 +4,7 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import React from 'react';
 import ts from 'typescript';
+import { badges } from './transferBadges.ts';
 import { createBlankConfig, createBlankKpi, repairConfig } from '../src/configSchema.ts';
 import { groupLabelLatex } from '../src/transferGrouping.ts';
 import { latexReplacer } from '../src/globalDefinitions.ts';
@@ -18,7 +19,7 @@ const compiled = ts.transpileModule(components + '\n({AreaTransferEditor, Displa
   compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React }
 }).outputText;
 const editors = runInNewContext(compiled, {
-  ...transfers, React, linkNetworks, ArrowRight: 'svg', TransferOperatorPicker: 'operator-picker', TransferInputPicker: 'input-picker',
+  ...badges, ...transfers, React, linkNetworks, ArrowRight: 'svg', TransferOperatorPicker: 'operator-picker', TransferInputPicker: 'input-picker',
   groupLabelLatex, latexReplacer, uniqueTransferLatex, InlineMath: 'math-preview', useRef: () => ({ current: null }), useEffect: () => {},
   useState: () => [true, () => {}], useId: () => 'panel', ChevronDown: 'svg', Plus: 'svg', X: 'svg'
 });

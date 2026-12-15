@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Check, ChevronDown, Search } from 'lucide-react';
 import { InlineMath } from 'react-katex';
+import { NetworkBadge } from './TransferBadges';
 import { FloatingOptionList } from './FloatingOptionList';
 import { defaultTransferInputLatex, resolveTransferInput, transferInputOptions } from './linkTransfers';
 import type { KpiMetric, KpiPoolConfig } from './types';
@@ -13,7 +14,7 @@ type Props = {
   onChange: (latex: string | undefined) => void;
 };
 
-type Choice = { latex?: string; label: string; detail: string; selected: boolean };
+type Choice = { latex?: string; label: string; detail: ReactNode; selected: boolean };
 
 export function TransferInputPicker({ config, kpi, inputLatex, renderInputLatex, onChange }: Props) {
   const dialogId = useId();
@@ -40,10 +41,12 @@ export function TransferInputPicker({ config, kpi, inputLatex, renderInputLatex,
         choices.push({ label: inputLatex || 'Empty input', latex: inputLatex, detail: 'Current input · No matching source or equation', selected: true });
     }
     for (const option of options) {
-      const searchable = `${option.latex} ${option.detail}`.toLowerCase();
+      const searchable = `${option.latex} ${option.detail}${option.network ? ` · ${option.network} Link` : ''}`.toLowerCase();
       if (!words.every(word => searchable.includes(word))) continue;
       const ambiguous = counts.get(option.latex)! > 1;
-      choices.push({ latex: option.latex, label: option.latex, detail: ambiguous ? `${option.detail} · Duplicate LaTeX` : option.detail,
+      const detail = ambiguous ? `${option.detail} · Duplicate LaTeX` : option.detail;
+      choices.push({ latex: option.latex, label: option.latex,
+        detail: option.network ? <>{detail} · <NetworkBadge network={option.network} /> Link</> : detail,
         selected: !ambiguous && inputLatex?.trim() === option.latex });
     }
   }

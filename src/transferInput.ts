@@ -1,11 +1,11 @@
 import { citationFormulaOptions } from './sourceTransferSymbols.js';
 import { groupedTransferNotation } from './transferGrouping.js';
-import type { KpiFormulaItem, KpiMetric, KpiPoolConfig, KpiSourceItem } from './types.js';
+import type { KpiFormulaItem, KpiMetric, KpiPoolConfig, KpiSourceItem, LinkNetwork } from './types.js';
 
 type EquationInput = { type: 'equation'; kpiId: string; groupIndex: number; itemIndex: number; latex: string };
 type SourceInput = { type: 'source'; kpiId: string; sourceId: string; latex: string; variant?: 'original' | 'conflated' };
 export type ResolvedTransferInput = EquationInput | SourceInput | { type: 'kpiResult'; kpiId: string };
-export type TransferInputOption = { latex: string; detail: string; value: EquationInput | SourceInput };
+export type TransferInputOption = { latex: string; detail: string; network?: LinkNetwork; value: EquationInput | SourceInput };
 
 function lastEquation(kpi: KpiMetric): { item: KpiFormulaItem; groupIndex: number; itemIndex: number } | undefined {
   const groups = kpi.description.formulas;
@@ -50,10 +50,10 @@ export function transferInputOptions(config: KpiPoolConfig, kpi: KpiMetric): Tra
     for (const symbol of symbols) {
       const latex = symbol.latex.trim();
       if (!latex) continue;
-      const detail = ['Source', name, scenario, symbol.role && `${symbol.role} · ${symbol.network} Link`].filter(Boolean).join(' · ');
+      const detail = ['Source', name, scenario, symbol.role].filter(Boolean).join(' · ');
       const value: SourceInput = { type: 'source', kpiId: kpi.id, sourceId: source.id, latex };
       if (symbol.role) value.variant = symbol.role === 'Original' ? 'original' : 'conflated';
-      options.push({ latex, detail, value });
+      options.push({ latex, detail, network: symbol.network, value });
     }
   }
   kpi.description.formulas.forEach((group, groupIndex) => group.items.forEach((item, itemIndex) => {

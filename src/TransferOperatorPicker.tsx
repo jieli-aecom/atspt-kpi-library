@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
 import { FloatingOptionList } from './FloatingOptionList';
+import { OperatorBadge, TransferTypeBadge, operatorDescriptions as descriptions } from './TransferBadges';
 import { transferOperators, type TransferGroup, type TransferOperator } from './linkTransfers';
 import type { TransferOperatorId } from './types';
 import './transferOperatorPicker.css';
@@ -10,10 +11,6 @@ type Props = {
   value?: TransferOperatorId;
   numericSource?: boolean;
   onChange: (operator: TransferOperator) => void;
-};
-
-const descriptions: Partial<Record<TransferOperator['label'], string>> = {
-  Quantity: 'Sum', Quality: 'Arithmetic mean', Rate: 'Harmonic mean of positive values', Category: 'Mode'
 };
 
 export function TransferOperatorPicker({ group, value, numericSource = true, onChange }: Props) {
@@ -120,7 +117,7 @@ export function TransferOperatorPicker({ group, value, numericSource = true, onC
     if (!event.currentTarget.contains(event.relatedTarget as Node | null)) close();
   }}>
     <div className="transfer-operator-caption">
-      <label htmlFor={triggerId}>{label}</label>
+      <label htmlFor={triggerId}><TransferTypeBadge group={group} /> operator</label>
       {selected && <code aria-hidden="true">{selected.id}</code>}
     </div>
     <button ref={triggerRef} id={triggerId} type="button" role="combobox" className="transfer-operator-trigger"
@@ -133,7 +130,7 @@ export function TransferOperatorPicker({ group, value, numericSource = true, onC
         if (open) close();
         else show();
       }}>
-      <span>{selected?.label ?? 'Choose operator…'}</span><ChevronDown size={13} aria-hidden="true" />
+      <span>{selected ? <OperatorBadge label={selected.label} /> : 'Choose operator…'}</span><ChevronDown size={13} aria-hidden="true" />
     </button>
     {open && <FloatingOptionList id={listId} anchorRef={triggerRef} listRef={listRef} role="listbox"
       aria-label={label} className="transfer-operator-list" minWidth={278} maxHeight={308}>
@@ -146,7 +143,7 @@ export function TransferOperatorPicker({ group, value, numericSource = true, onC
           choose(operator);
         }}>
         <span className="transfer-operator-check">{operator.id === value && <Check size={13} aria-hidden="true" />}</span>
-        <span className="transfer-operator-name">{operator.label}
+        <span className="transfer-operator-name"><OperatorBadge label={operator.label} />
           {descriptions[operator.label] && <small>{descriptions[operator.label]}</small>}
         </span>
         <code>{operator.id}</code>

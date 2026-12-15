@@ -5027,6 +5027,11 @@ h1 {
   font-weight: 700;
 }
 
+.scale-badge.scale-network {
+  gap: 4px;
+  padding-inline-start: 3px;
+}
+
 .scale-badges {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -5050,7 +5055,8 @@ h1 {
 
 .scale-display-path > .scale-badge { white-space: nowrap; }
 
-.scale-transfer-method { display: inline; }
+.scale-transfer-method { display: inline; min-width: 0; }
+.scale-operator-label { display: inline-block; max-width: 100%; }
 
 .scale-transfer-method .interactive-inline-formula {
   display: inline-block;
@@ -5251,6 +5257,13 @@ h1 {
   overflow-wrap: anywhere;
 }
 
+.source-summary-dimension-badge:has(.network-badge) {
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-size: 10px;
+}
+
 .source-summary-heading,
 .selected-source-group-heading {
   display: flex;
@@ -5281,7 +5294,8 @@ h1 {
 }
 
 .grouped-data-source-label {
-  display: flex;
+  display: inline-flex;
+  max-width: 100%;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
@@ -5640,6 +5654,11 @@ h1 {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.source-table-buttons button.source-table-button > span:has(.network-badge) {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .source-table-buttons button.source-table-button > svg:last-child {
@@ -7019,6 +7038,7 @@ h1 {
 }
 
 .scale-operator-summary {
+  min-width: 0;
   display: inline-flex;
   flex-wrap: wrap;
   gap: 3px;
@@ -7883,7 +7903,18 @@ h1 {
 .source-summary-item.is-data-field { display: inline-flex; align-items: center; gap: 3px; }
 .source-summary-field-line { display: inline-flex; align-items: center; gap: 3px; max-width: 100%; min-width: 0; }
 .source-summary-item.has-transfer { flex-direction: column; align-items: flex-start; gap: 1px; }
-.source-transfer-destination { font-size: 9px; color: #39596b; white-space: nowrap; }
+.source-summary-item.has-transfer .source-summary-field-line { flex-wrap: wrap; }
+.source-transfer-destination {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 3px;
+  max-width: 100%;
+  align-items: baseline;
+  font-size: 10px;
+  color: #39596b;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .source-summary-field-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .source-summary-item .field-flags { flex-shrink: 0; }
 

@@ -92,7 +92,8 @@ import { AreaTransferEditor, DisplayTransferEditor, SourceTransferEditor } from 
 import { FloatingOptionList } from './FloatingOptionList';
 import { citationFormulaOptions, kpiSymbolReplacer, sourceTransferSymbols, updateSourceTransfer } from './sourceTransferSymbols';
 import { groupedTransferNotation, groupLabelLatex, sourceTransferDimensions } from './transferGrouping';
-import { operatorById } from './sourceLinkTransfers';
+import { operatorById, sourceSpatialUnit } from './sourceLinkTransfers';
+import { NetworkBadge, TransferBadges, TransferTypeBadge } from './TransferBadges';
 import { effectiveKpiSources, transferFieldDependencies } from './kpiSourceDependencies';
 import {
   areaTransferIssue, displayTransferCall, mapEquationWeight, mapTransferExpressions, reconcileLinkTransfers, resolveTransferInput,
@@ -2271,7 +2272,7 @@ function SpatialScaleBadges({
     const fieldName = (ref: { dataSourceId: string; fieldId: string }) => config.dataSources
       .find(table => table.id === ref.dataSourceId)?.fields.find(field => field.id === ref.fieldId)?.name;
     const by = transfer.by?.map(fieldName).filter(Boolean).join(', ');
-    return <>{operator.label}{weightLabel && <> (weight {weightLabel})</>}
+    return <><span className="scale-operator-label">{operator.group === 'L2L' && 'via '}<TransferBadges operator={operator} /></span>{weightLabel && <> (weight {weightLabel})</>}
       {transfer.targetWeights && <> · Target weights {fieldName(transfer.targetWeights)}</>}
       {transfer.filter && <> · Filter {transfer.filter.expression}</>}{by && <> · By {by}</>}</>;
   };
@@ -2293,14 +2294,14 @@ function SpatialScaleBadges({
             const value = kpi.spatialScales[scale];
             const name = config.spatialScaleDefinitions[scale].name;
             if (scale === 'link' && value.isBasicUnit && kpi.linkNetwork) {
-              const label = `${kpi.linkNetwork} ${name}`;
+              const label = <><NetworkBadge network={kpi.linkNetwork} /> {name}</>;
               return displayCall && kpi.displayTransfer
                 ? <div className="scale-display-path" key={scale}>
-                    <span className="scale-badge is-on is-basic">{label}</span>{' '}
-                    <div className="scale-transfer-method">to OSM {name} via {describeOperator(kpi.displayTransfer)}</div>
+                    <span className="scale-badge is-on is-basic scale-network">{label}</span>{' '}
+                    <div className="scale-transfer-method">to <NetworkBadge network="OSM" /> {name} {describeOperator(kpi.displayTransfer)}</div>
                     {previewResult(kpi.displayTransfer)}
                   </div>
-                : <span className="scale-badge is-on is-basic" key={scale}>{label}</span>;
+                : <span className="scale-badge is-on is-basic scale-network" key={scale}>{label}</span>;
             }
             return <span className={`scale-badge is-on ${value.isBasicUnit ? 'is-basic' : ''}`} key={scale}
               title={value.aggregationMethod || 'No aggregation formula'}>{name}</span>;
@@ -3505,10 +3506,10 @@ function LinkNetworkSelect({ value, label, onChange }: {
   label: string;
   onChange: (value: LinkNetwork) => void;
 }) {
-  return <select className="link-network-select" aria-label={label} value={value ?? ''} required
+  return <select className="link-network-select" data-network={value} aria-label={label} value={value ?? ''} required
     onChange={(event) => onChange(event.target.value as LinkNetwork)}>
     <option value="" disabled>Choose network…</option>
-    {linkNetworks.map((network) => <option value={network} key={network}>{network}</option>)}
+    {linkNetworks.map((network) => <option value={network} key={network} data-network={network}>{network}</option>)}
   </select>;
 }
 
@@ -3521,12 +3522,30 @@ const groupedDataSourceLabel = (config: KpiPoolConfig, source: DataSource, trans
   return groupName ? `${groupName} ${tableLabel}` : tableLabel;
 };
 
+function sourceUnitDisplay(config: KpiPoolConfig, source: DataSource) {
+  const { unit, network } = sourceSpatialUnit(config, source);
+  return network ? <><NetworkBadge network={network} /> {unit}</> : unit;
+}
+
+function SourceTableName({ config, source, showMetadata = false }: {
+  config: KpiPoolConfig;
+  source: DataSource;
+  showMetadata?: boolean;
+}) {
+  const unit = sourceUnitDisplay(config, source);
+  if (!showMetadata) return <>{source.name}{unit && <> by {unit}</>}</>;
+  return <span className="data-source-table-label">
+    {source.name}
+    {isScenarioTable(config, source) && <> <span className="source-summary-dimension-badge">scenario</span></>}
+    {unit && <> <span className="source-summary-dimension-badge">by {unit}</span></>}
+  </span>;
+}
+
 const GroupedDataSourceDisplay = ({ config, source }: { config: KpiPoolConfig; source: DataSource }) => {
   const groupName = dataSourceGroupName(config, source.id);
-  const spatialLabel = sourceSpatialLabel(config, source);
   return <span className="grouped-data-source-label">
     {groupName ? <span className="data-source-group-badge">{groupName}</span> : null}
-    <span className="data-source-table-label">{source.name} {isScenarioTable(config, source) ? <span className="source-summary-dimension-badge">scenario</span> : null} {spatialLabel ? <span className="source-summary-dimension-badge">by {spatialLabel}</span> : null}</span>
+    <SourceTableName config={config} source={source} showMetadata />
     <TableAvailabilityFlag table={source} compact />
   </span>;
 };
@@ -6700,7 +6719,7 @@ function DataSourceHeader({
           >
             <div className="data-source-field-move-heading">
               <strong>Move field to table</strong>
-              <span>{moveField.name || 'Untitled field'} · {sourceSpatialLabel(config, moveSource) || 'No spatial unit'}</span>
+              <span>{moveField.name || 'Untitled field'} · {sourceUnitDisplay(config, moveSource) || 'No spatial unit'}</span>
             </div>
             {primaryKeyIsLocked
               ? <span className="data-source-field-move-empty">Remove this primary key’s relationships before moving it.</span>
@@ -6812,12 +6831,17 @@ function KpiSourceGroupedSummary({
               {name ? <span className="source-summary-table-group-heading">{name}</span> : null}
               {tables.map(({ dataSource, items }) => (
                 <span className="source-summary-group" key={dataSource.id}>
-                  <span className="source-summary-heading"><Table2 size={12} aria-hidden="true" /><span>{dataSource.name}{isScenarioTable(config, dataSource) ? <> <span className="source-summary-dimension-badge">scenario</span></> : null}{sourceSpatialLabel(config, dataSource).trim() ? <> <span className="source-summary-dimension-badge">by {sourceSpatialLabel(config, dataSource).trim()}</span></> : null}</span><TableAvailabilityFlag table={dataSource} compact /></span>
+                  <span className="source-summary-heading">
+                    <Table2 size={12} aria-hidden="true" />
+                    <SourceTableName config={config} source={dataSource} showMetadata />
+                    <TableAvailabilityFlag table={dataSource} compact />
+                  </span>
                   <span className="source-summary-items">{items.map(({ source, field }) => {
                     const dimensionLabel = sourceDimensionLabel(config, source);
-                    const target = source.transfer && !sourceTransferIssue(config, source) ? source.transfer.targetNetwork : undefined;
+                    const transfer = source.transfer && !sourceTransferIssue(config, source) ? source.transfer : undefined;
+                    const operator = transfer?.operator && operatorById.get(transfer.operator);
                     return <span key={source.id} data-kpi-source-id={source.id} title={sourceItemTooltip(config, source)}
-                      className={`${sourceSummaryItemClassName(source.id)} is-data-field flag-tone-${fieldFlagTone(field)}${target ? ' has-transfer' : ''}`}
+                      className={`${sourceSummaryItemClassName(source.id)} is-data-field flag-tone-${fieldFlagTone(field)}${transfer ? ' has-transfer' : ''}`}
                       onClick={(event) => { event.stopPropagation(); onSourceClick(source.id); }}>
                       <span className="source-summary-field-line">
                         <span className="source-summary-field-name">{field.name}</span>
@@ -6828,7 +6852,10 @@ function KpiSourceGroupedSummary({
                         {source.scenarioSlot !== undefined ? <span className="source-summary-dimension-badge">{kpi.scenarioNames[source.scenarioSlot]}</span> : null}
                         {dimensionLabel ? <span className="source-summary-dimension-badge">by {dimensionLabel}</span> : null}
                       </span>
-                      {target ? <span className="source-transfer-destination">→ {target} {config.spatialScaleDefinitions.link.name}</span> : null}
+                      {transfer && operator ? <span className="source-transfer-destination">
+                        <TransferBadges operator={operator} />{' '}
+                        <span>→ <NetworkBadge network={transfer.targetNetwork} /> {config.spatialScaleDefinitions.link.name}</span>
+                      </span> : null}
                     </span>;
                   })}</span>
                 </span>
@@ -6969,17 +6996,17 @@ function SourceFieldQuickPicker({ config, sources, fieldOwner, onToggle, tableFi
   const [activeIndex, setActiveIndex] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
   const words = normalize(query).split(/\s+/).filter(Boolean);
-  const options = config.dataSources.flatMap<{ table: DataSource; field?: DataSourceField; label: string; tableLabel: string; category: string }>((table) => {
+  const options = config.dataSources.flatMap<{ table: DataSource; field?: DataSourceField; label: string; category: string }>((table) => {
     const tableLabel = groupedDataSourceLabel(config, table);
     const category = config.dataSourceGroups.find((group) => group.itemIds.includes(table.id))?.category ?? table.category ?? 'Preprocessed Constants';
     const fields = table.fields.flatMap((field) => {
       if (fieldOwner?.dataSourceId === table.id && fieldOwner.fieldId === field.id) return [];
       const label = dimensionedSourceLabel(field.name, fieldGroupDimensionLabel(table.fieldGroups.find((group) => group.fieldIds.includes(field.id))));
       const search = normalize(`${label} ${tableLabel} ${category}`);
-      return words.every((word) => search.includes(word)) ? [{ table, field, label, tableLabel, category }] : [];
+      return words.every((word) => search.includes(word)) ? [{ table, field, label, category }] : [];
     });
     return [...(tableFilter && words.every((word) => normalize(`${tableLabel} ${category}`).includes(word))
-      ? [{ table, label: `Entire table: ${table.name}`, tableLabel, category }] : []), ...fields];
+      ? [{ table, label: `Entire table: ${table.name}`, category }] : []), ...fields];
   });
   const active = Math.min(activeIndex, options.length - 1);
   const choose = ({ table, field }: typeof options[number]) => field ? onToggle(table.id, field.id) : tableFilter?.onToggle(table.id);
@@ -7016,7 +7043,7 @@ function SourceFieldQuickPicker({ config, sources, fieldOwner, onToggle, tableFi
         return <div role="option" id={`${listId}-${index}`} aria-selected={Boolean(selected)} key={JSON.stringify([option.table.id, option.field?.id ?? null])}
           className={index === active ? 'is-active' : ''} onMouseDown={(event) => event.preventDefault()} onClick={() => choose(option)}>
           <span className={`source-field-quick-check ${selected ? 'is-selected' : ''}`} aria-hidden="true">{selected ? <Check size={12} /> : null}</span>
-          <span><strong>{option.label}<FieldFlags field={option.field} compact /></strong><small>{option.tableLabel} · {option.category}<TableAvailabilityFlag table={option.table} compact />{!option.field ? ' · Any field' : ''}</small></span>
+          <span><strong>{option.label}<FieldFlags field={option.field} compact /></strong><small><GroupedDataSourceDisplay config={config} source={option.table} /> · {option.category}{!option.field ? ' · Any field' : ''}</small></span>
         </div>;
       }) : <div className="empty-option" role="status">{tableFilter ? 'No matching fields or tables.' : 'No matching fields.'}</div>}
     </FloatingOptionList> : null}
@@ -7421,7 +7448,7 @@ function KpiSourceEditor({
         ? <div className="selected-source-custom-name"><DebouncedInput value={item.name} aria-label="Custom source name" onValueChange={(name) => updateItem(item.id, { name })} />{unusedFlag}</div>
         : <div className="selected-source-term" title={sourceItemTooltip(config, item)}>
           <strong><span className="selected-source-name">{label}</span>{item.type === 'kpi' ? <SourceStatusBadge status={sourceStatus(config, [item])} compact /> : null}{unusedFlag}<FieldFlags field={selectedField} compact /></strong>
-          {item.type === 'dataField' && item.transfer && !sourceTransferIssue(config, item) ? <span className="source-summary-dimension-badge">conflated to {item.transfer.targetNetwork} {config.spatialScaleDefinitions.link.name}</span> : null}
+          {item.type === 'dataField' && item.transfer && !sourceTransferIssue(config, item) ? <span className="source-summary-dimension-badge">conflated to <NetworkBadge network={item.transfer.targetNetwork} /> {config.spatialScaleDefinitions.link.name}</span> : null}
           {fieldDomain ? <div className={`selected-source-domain ${fieldDomain.enumId ? 'is-global' : 'is-custom'}${isGrouped ? ' is-grouped-source' : ''}`}>
             <span>
               <b>{fieldDomain.name}</b>
@@ -7446,7 +7473,9 @@ function KpiSourceEditor({
         const scenario = (variant.type === 'dataField' || variant.type === 'kpi') && variant.scenarioSlot !== undefined ? kpi.scenarioNames[variant.scenarioSlot] : undefined;
         const notationLabel = [role && `${role} · ${network} Link`, scenario].filter(Boolean).join(' · ');
         return <div className="selected-source-scenario" key={`${variant.id}:${role ?? ''}`} data-kpi-source-id={variant.id}>
-          <span className="source-summary-dimension-badge">{notationLabel}</span>
+          <span className="source-summary-dimension-badge">
+            {role && network && <>{role} · <NetworkBadge network={network} /> Link{scenario && ' · '}</>}{scenario}
+          </span>
           <DebouncedInput className="latex-code-editor" value={latex} placeholder="LaTeX symbol" aria-label={`${notationLabel} LaTeX for ${label}`}
             title={scenario ? 'The scenario suffix is retained automatically.' : undefined} onValueChange={value => {
               if (role === 'Conflated' && variant.type === 'dataField' && variant.transfer) {
@@ -7603,11 +7632,12 @@ function KpiSourceEditor({
               {sourceFilterCount ? <div className="source-filter-chips">{filterMode.tables.map((id) => {
                 const table = config.dataSources.find((table) => table.id === id);
                 const label = table ? groupedDataSourceLabel(config, table) : 'Missing table';
-                return <button type="button" key={`table:${id}`} aria-label={`Remove entire table ${label}`} onClick={() => toggleFilterTable(id)}><Table2 size={12} /><span>{label} · Any field</span><TableAvailabilityFlag table={table} compact /><X size={12} /></button>;
+                return <button type="button" key={`table:${id}`} aria-label={`Remove entire table ${label}`} onClick={() => toggleFilterTable(id)}><Table2 size={12} /><span>{table ? <GroupedDataSourceDisplay config={config} source={table} /> : label} · Any field</span><X size={12} /></button>;
               })}{kpi.sources.map((source) => {
-                const field = source.type === 'dataField' ? config.dataSources.find((table) => table.id === source.dataSourceId)?.fields.find((field) => field.id === source.fieldId) : undefined;
+                const table = source.type === 'dataField' ? config.dataSources.find(entry => entry.id === source.dataSourceId) : undefined;
+                const field = source.type === 'dataField' ? table?.fields.find(entry => entry.id === source.fieldId) : undefined;
                 return <button type="button" key={source.id} aria-label={`Remove ${sourceItemLabel(config, source)}`} title={sourceItemTooltip(config, source)} onClick={() => onChange(kpi.sources.filter((item) => item.id !== source.id))}>
-                  <span>{sourceItemLabel(config, source)}</span><FieldFlags field={field} compact /><X size={12} />
+                  <span>{table && field ? <><GroupedDataSourceDisplay config={config} source={table} /> / {dimensionedSourceLabel(field.name, sourceDimensionLabel(config, source))}</> : sourceItemLabel(config, source)}</span><FieldFlags field={field} compact /><X size={12} />
                 </button>;
               })}</div> : <p>Any source. Choose below to narrow the results.</p>}
             </section>
@@ -7690,7 +7720,7 @@ function KpiSourceEditor({
                   ><Database size={13} aria-hidden="true" /><span><strong>{group.name}</strong><small>{group.dataSources.length} {group.dataSources.length === 1 ? 'table' : 'tables'}</small></span><ChevronDown size={11} className={isActive ? 'rotate' : ''} /></button>;
                 })}
                 {ungroupedPickerDataSources.filter((source) => (source.category ?? 'Preprocessed Constants') === category).map((source) => (
-                  <button className={`source-table-button ${pickerScope === `data:${source.id}` ? 'is-active' : ''}`} type="button" aria-expanded={pickerScope === `data:${source.id}`} key={`table:${source.id}`} onClick={() => { setPickerScope((current) => current === `data:${source.id}` ? 'tables' : `data:${source.id}`); setQuery(''); }}><Table2 size={13} aria-hidden="true" /><span><strong>{spatiallyScaledTableLabel(source.name, sourceSpatialLabel(config, source))}</strong></span><ChevronDown size={11} className={pickerScope === `data:${source.id}` ? 'rotate' : ''} /></button>
+                  <button className={`source-table-button ${pickerScope === `data:${source.id}` ? 'is-active' : ''}`} type="button" aria-expanded={pickerScope === `data:${source.id}`} key={`table:${source.id}`} onClick={() => { setPickerScope((current) => current === `data:${source.id}` ? 'tables' : `data:${source.id}`); setQuery(''); }}><Table2 size={13} aria-hidden="true" /><span><strong><SourceTableName config={config} source={source} /></strong></span><ChevronDown size={11} className={pickerScope === `data:${source.id}` ? 'rotate' : ''} /></button>
                 ))}
               </div>
                 {(selectedPickerDataSourceGroup?.category ?? selectedDataSource?.category ?? (selectedDataSource ? 'Preprocessed Constants' : undefined)) === category ? <div className="source-category-details" ref={sourceTablePickerPanelRef}>
@@ -7699,14 +7729,14 @@ function KpiSourceEditor({
                     {selectedPickerDataSourceGroup.dataSources.length === 0 ? <span className="empty-option">No tables in this group.</span> : null}
                     <div className="source-table-buttons" aria-label={`Tables in ${selectedPickerDataSourceGroup.name}`}>
                       {selectedPickerDataSourceGroup.dataSources.map((source) => (
-                        <button className={`source-table-button ${pickerScope === `data:${source.id}` ? 'is-active' : ''}`} type="button" aria-expanded={pickerScope === `data:${source.id}`} key={source.id} onClick={() => { setPickerScope((current) => current === `data:${source.id}` ? `data-group:${selectedPickerDataSourceGroup.id}` : `data:${source.id}`); setQuery(''); }}><Table2 size={12} aria-hidden="true" /><span>{spatiallyScaledTableLabel(source.name, sourceSpatialLabel(config, source))}</span><ChevronDown size={11} className={pickerScope === `data:${source.id}` ? 'rotate' : ''} /></button>
+                        <button className={`source-table-button ${pickerScope === `data:${source.id}` ? 'is-active' : ''}`} type="button" aria-expanded={pickerScope === `data:${source.id}`} key={source.id} onClick={() => { setPickerScope((current) => current === `data:${source.id}` ? `data-group:${selectedPickerDataSourceGroup.id}` : `data:${source.id}`); setQuery(''); }}><Table2 size={12} aria-hidden="true" /><span><SourceTableName config={config} source={source} /></span><ChevronDown size={11} className={pickerScope === `data:${source.id}` ? 'rotate' : ''} /></button>
                       ))}
                     </div>
                   </fieldset> : null}
                   {selectedDataSource ? <label className="popover-search"><Search size={13} /><input value={query} placeholder="Search fields…" onChange={(event) => setQuery(event.target.value)} /></label> : null}
                   {selectedDataSource ? (
                   <fieldset className="source-scope-panel">
-                    <legend>Fields in {selectedDataSource.name}{sourceSpatialLabel(config, selectedDataSource) ? ` · ${sourceSpatialLabel(config, selectedDataSource)}` : ''}</legend>
+                    <legend>Fields in {selectedDataSource.name}{sourceSpatialLabel(config, selectedDataSource) && <> · {sourceUnitDisplay(config, selectedDataSource)}</>}</legend>
                     <TableAvailabilityFlag table={selectedDataSource} />
                     {filterMode ? <label className="source-choice-row source-whole-table-choice"><input type="checkbox" checked={filterMode.tables.includes(selectedDataSource.id)} onChange={() => toggleFilterTable(selectedDataSource.id)} /><span><strong>Entire table: {selectedDataSource.name}</strong><small>Match KPIs using any field from this table.</small></span></label> : null}
                     {visibleFields.length === 0 ? <span className="empty-option">No matching fields.</span> : null}
@@ -8353,7 +8383,7 @@ function FormulaExpressionEditor({ config, kpi, item, priorItems, onChange, righ
                 const isCollection = !isGrouped && source.type === 'dataField' && config.dataSources.find((dataSource) => dataSource.id === source.dataSourceId)?.fields.find((field) => field.id === source.fieldId)?.dataType === 'collection';
                 const label = sourceItemLabel(config, source);
                 return <button className={isCollection ? 'formula-collection-insert' : 'formula-source-insert'} type="button" disabled={!latex.trim()} title={indexed ? `Group by field · ${label}` : role ? `${role} · ${network} Link · ${label}` : label} key={`${source.id}:${role ?? ''}:${indexed}`} onClick={() => insertLatex(latex)}>
-                {indexed ? <span className="formula-shortcut-kind">Group by</span> : network ? <span className="formula-shortcut-kind">{network} Link</span> : null}
+                {indexed ? <span className="formula-shortcut-kind">Group by</span> : network ? <span className="formula-shortcut-kind"><NetworkBadge network={network} /> Link</span> : null}
                 {latex.trim() ? <InlineMath math={latex} errorColor="#b42318" /> : label}
               </button>;
               })}
@@ -9482,7 +9512,7 @@ function SpatialScaleMatrix({
                 <button type="button" aria-pressed={!scaleValue.areaTransfer}
                   onClick={() => { if (scaleValue.areaTransfer) updateScale(scale, { areaTransfer: undefined }); }}>Equation</button>
                 <button type="button" aria-pressed={Boolean(scaleValue.areaTransfer)}
-                  onClick={() => { if (!scaleValue.areaTransfer) updateScale(scale, { areaTransfer: {} }); }}>L2Z operator</button>
+                  onClick={() => { if (!scaleValue.areaTransfer) updateScale(scale, { areaTransfer: {} }); }}><TransferTypeBadge group="L2Z" /> operator</button>
               </div> : null}
             </div>
             {scale === 'link' && scaleValue.applicable && scaleValue.isBasicUnit ? <DisplayTransferEditor config={config} kpi={kpi} renderInputLatex={renderInputLatex}
@@ -9806,7 +9836,7 @@ function ExpandedKpiEditor({
           <div className="formula-items-heading">
             <span>Formula groups</span>
             {kpi.spatialScales.link.isBasicUnit && kpi.linkNetwork ? <small>
-              Result by {kpi.linkNetwork} {config.spatialScaleDefinitions.link.name}
+              Result by <NetworkBadge network={kpi.linkNetwork} /> {config.spatialScaleDefinitions.link.name}
             </small> : null}
           </div>
           {!hasFormula ? (
