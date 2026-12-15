@@ -4,6 +4,8 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import React from 'react';
 import ts from 'typescript';
+import { decorateFilterLatex, transferFilterParts } from '../src/transferFilterHighlight.ts';
+import { renderFormulaMarkup } from '../src/formulaHtml.ts';
 import { badges } from './transferBadges.ts';
 import { createBlankConfig, createBlankKpi, repairConfig } from '../src/configSchema.ts';
 import { groupLabelLatex } from '../src/transferGrouping.ts';
@@ -20,8 +22,8 @@ const compiled = ts.transpileModule(components + '\n({AreaTransferEditor, Displa
 }).outputText;
 const editors = runInNewContext(compiled, {
   ...badges, ...transfers, React, linkNetworks, ArrowRight: 'svg', TransferOperatorPicker: 'operator-picker', TransferInputPicker: 'input-picker',
-  groupLabelLatex, latexReplacer, uniqueTransferLatex, InlineMath: 'math-preview', useRef: () => ({ current: null }), useEffect: () => {},
-  useState: () => [true, () => {}], useId: () => 'panel', ChevronDown: 'svg', Plus: 'svg', X: 'svg'
+  groupLabelLatex, latexReplacer, uniqueTransferLatex, transferFilterParts, decorateFilterLatex, renderFormulaMarkup, Filter: 'svg', Layers: 'svg', useRef: () => ({ current: null }), useEffect: () => {},
+  useState: (initial: unknown) => [initial, () => {}], ChevronRight: 'svg', useId: () => 'panel', ChevronDown: 'svg', Plus: 'svg', X: 'svg'
 });
 
 function elements(tree: any, result: any[] = []) {
@@ -139,7 +141,7 @@ function pointFixture() {
     transfer: { operator: 'P2L_COUNT', targetNetwork: 'OSM' }
   };
   const render = () => {
-    const nodes = elements(editors.SourceTransferEditor({ config, source: citation, onChange: (transfer: KpiDataFieldSource['transfer']) => { citation.transfer = transfer; } }));
+    const nodes = elements(editors.SourceTransferEditor({ config, kpi: config.kpis[0], source: citation, onChange: (transfer: KpiDataFieldSource['transfer']) => { citation.transfer = transfer; } }));
     const controls = nodes.find(node => !!node.props.weightOptions);
     const inputs = elements(controls.type(controls.props));
     const group = inputs.find(node => node.type.name === 'ByPicker');
@@ -152,7 +154,7 @@ function pointFixture() {
       add: condition.find(node => node.props['aria-label'] === 'Add filter field'),
       remove: condition.filter(node => node.props.className === 'mini-icon-button condition-remove-field'),
       predicate: condition.find(node => node.props.value !== undefined),
-      preview: condition.find(node => node.type === 'math-preview') };
+      preview: condition.find(node => node.type.name === 'TransferFilterPreview') };
   };
   const select = (id: string) => render().operator.props.onChange(transfers.transferOperators.find(operator => operator.id === id));
   return { config, render, select, citation };
@@ -239,5 +241,19 @@ test('a saved single-field condition opens as one editable row', () => {
   assert.equal(render().fields.props.selectionLabel, 'Severity');
   assert.equal(render().alias.props.defaultValue, 's');
   assert.equal(render().predicate.props.value, 's > 2');
-  assert.equal(render().preview.props.math, 's > 2');
+  const { preview } = render();
+  const markup = preview.type(preview.props).props;
+  assert.equal(markup['aria-label'], 's > 2');
+  assert.match(markup.dangerouslySetInnerHTML.__html, /formula-source-token/);
+});
+
+test('a citation opens its transfer settings by default only when a transfer exists', () => {
+  const { config, citation } = pointFixture();
+  const expanded = () => elements(editors.SourceTransferEditor({ config, kpi: config.kpis[0], source: citation }))
+    .find(node => node.props['aria-controls'] === 'panel').props['aria-expanded'];
+  assert.equal(expanded(), true);
+  delete citation.transfer!.operator;
+  assert.equal(expanded(), true);
+  delete citation.transfer;
+  assert.equal(expanded(), false);
 });

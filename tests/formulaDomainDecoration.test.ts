@@ -4,6 +4,8 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import katex from 'katex';
+import { allowFormulaSemanticClass } from '../src/formulaHtml.ts';
+import { transferFilterParts } from '../src/transferFilterHighlight.ts';
 import { defaultSpatialScaleDefinitions, spatialScaleDefinitionKeys, genericSpatialUnits } from '../src/types.ts';
 import { indexedScaleLatex } from '../src/globalDefinitions.ts';
 import { createBlankConfig } from '../src/configSchema.ts';
@@ -23,7 +25,7 @@ function getDomainTokens(config, kpi) { ${domainTokens} return fieldDomainTokens
 ({ decorateFormulaTokens, getDomainTokens, formulaTokenTarget, spatialScaleFormulaTokens, unusedKpiSourceIds, sourceFormulaTokens });`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 const { decorateFormulaTokens, getDomainTokens, formulaTokenTarget, spatialScaleFormulaTokens, unusedKpiSourceIds, sourceFormulaTokens } = runInNewContext(compiled, {
   transferFieldDependencies, citationFormulaOptions, resolveTransferInput, groupedTransferNotation, groupLabelLatex,
-  katex, spatialScaleKeys: [], spatialScaleLabels: {}, genericSpatialUnits, spatialScaleDefinitionKeys, indexedScaleLatex,
+  katex, allowFormulaSemanticClass, transferFilterParts, spatialScaleKeys: [], spatialScaleLabels: {}, genericSpatialUnits, spatialScaleDefinitionKeys, indexedScaleLatex,
   useMemo: (fn: () => unknown) => fn(),
   formulaFieldDomains: (config: { domains: unknown[] }) => config.domains,
   latexIdentifier: (value: string) => value.replace(/\s+/g, ''),
@@ -363,4 +365,14 @@ test('raw and conflated link symbols share field highlighting and count as usage
   assert.equal(unusedKpiSourceIds(config, { ...kpi, displayTransfer: { inputLatex: 'g' } }).size, 0);
   assert.equal(unusedKpiSourceIds(config, { ...kpi, spatialScales: { region: { areaTransfer: { inputLatex: 'f' } } } }).size, 0);
   assert.deepEqual([...unusedKpiSourceIds(config, { ...kpi, displayTransfer: { inputLatex: 'unavailable' } })], ['s']);
+});
+
+test('a custom source used only in a filter counts as used, except inside SQL string literals', () => {
+  const config = createBlankConfig();
+  const filter = { syntax: 'sql', fields: [], expression: 'year IN WindowYears' };
+  const kpi = { sources: [{ id: 'window', type: 'custom', name: 'Window Years', latex: 'WindowYears' }],
+    description: { formulas: [] }, spatialScales: {}, displayTransfer: { filter } };
+  assert.equal(unusedKpiSourceIds(config, kpi).size, 0);
+  filter.expression = "year = 'WindowYears'";
+  assert.ok(unusedKpiSourceIds(config, kpi).has('window'));
 });

@@ -6,18 +6,27 @@ const proseKeys = new Set(['overview', 'formulaComment', 'generalExplanation', '
 const escapePattern = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const identifier = (value: string | undefined) => Boolean(value && /[\p{L}\p{N}]/u.test(value));
 
+/** Visit literal LaTeX names longest first, without splitting identifiers or commands. */
+export const latexMapper = (names: Iterable<string>) => {
+  const keys = [...names].filter(Boolean).sort((a, b) => b.length - a.length);
+  const pattern = keys.length ? new RegExp(keys.map(escapePattern).join('|'), 'gu') : undefined;
+  return (value: string, replace: (name: string, offset: number) => string) => {
+    if (!pattern) return value;
+    return value.replace(pattern, (match: string, offset: number) => {
+      const before = value[offset - 1];
+      const after = value[offset + match.length];
+      if ((identifier(match[0]) && (identifier(before) || before === '\\')) ||
+          (identifier(match[match.length - 1]) && identifier(after))) return match;
+      return replace(match, offset);
+    });
+  };
+};
+
 /** One pass prevents cascading renames, including swaps; literal matching never treats user LaTeX as regex. */
 export const latexReplacer = (replacements: ReadonlyMap<string, string>) => {
-  const entries = [...replacements].filter(([from]) => from).sort((a, b) => b[0].length - a[0].length);
-  if (!entries.some(([from, to]) => from !== to)) return (value: string) => value;
-  const pattern = new RegExp(entries.map(([from]) => escapePattern(from)).join('|'), 'gu');
-  return (value: string) => value.replace(pattern, (match: string, offset: number) => {
-    const before = value[offset - 1];
-    const after = value[offset + match.length];
-    if ((identifier(match[0]) && (identifier(before) || before === '\\')) ||
-        (identifier(match[match.length - 1]) && identifier(after))) return match;
-    return replacements.get(match)!;
-  });
+  if (![...replacements].some(([from, to]) => from && from !== to)) return (value: string) => value;
+  const map = latexMapper(replacements.keys());
+  return (value: string) => map(value, name => replacements.get(name)!);
 };
 
 const replaceValue = (key: string, value: string, replace: (text: string) => string, units: ReadonlyMap<string, string>) => {

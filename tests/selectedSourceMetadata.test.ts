@@ -20,6 +20,7 @@ const metadata = app.slice(app.indexOf('const dimensionedSourceLabel ='), app.in
 const row = app.slice(app.indexOf('  const renderSelectedSourceRow ='), app.indexOf('  const togglePickerGroup =', app.indexOf('  const renderSelectedSourceRow =')));
 const compiled = ts.transpileModule(`${metadata}
   (function (config, item) {
+    const kpi = { sources: [item] };
     ${row}
     return renderSelectedSourceRow(item, sourceItemLabel(config, item));
   })`, { compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React } }).outputText;

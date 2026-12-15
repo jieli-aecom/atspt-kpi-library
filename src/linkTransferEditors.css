@@ -177,8 +177,67 @@
 
 /* Let authors see the filter expression while editing a source in the popover. */
 .selected-source-section:has(.link-transfer-body) {
+  overflow-anchor: none;
   max-height: min(420px, 55vh);
   flex-shrink: 0.35;
+}
+
+.selected-source-section .selected-source-list {
+  min-height: var(--visible-list-height, 0);
+  align-content: start;
+}
+
+/* Changing a grouping or an unfinished option can change both the number of
+   dimensions and the number of symbols. Keep these below the option switches. */
+.selected-source-row.has-transfer {
+  grid-template-columns: minmax(0, 1fr) 24px 24px;
+  padding: 5px;
+}
+
+.selected-source-row.has-transfer > .selected-source-term {
+  grid-column: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.selected-source-row.has-transfer .selected-source-term > strong {
+  min-width: 0;
+  font-size: 11px;
+}
+
+.selected-source-row.has-transfer .selected-source-term > .source-summary-dimension-badge {
+  flex: none;
+  white-space: nowrap;
+}
+
+.transfer-notation,
+.transfer-source-metadata {
+  grid-column: 1 / -1;
+  display: grid;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+  margin-inline: 2px;
+}
+
+.transfer-notation {
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr);
+  font-size: 10px;
+  color: #506571;
+}
+
+.transfer-notation > .selected-source-scenarios {
+  grid-column: 1 / -1;
+}
+
+.transfer-source-metadata {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+}
+
+.transfer-source-metadata .selected-source-dimensions {
+  display: contents;
 }
 
 .link-transfer-body {
@@ -207,15 +266,22 @@
 }
 
 .link-transfer-operator {
-  flex: 0 1 218px;
+  flex: 0 1 202px;
+}
+
+.link-transfer-source .link-transfer-operator {
+  flex-basis: clamp(145px, 100% - 118px, 202px);
 }
 
 .link-transfer-field-picker {
   flex: 1 1 185px;
 }
 
+/* Mount optional editors on a separate line so their widths cannot displace the switches. */
 .transfer-options {
   display: flex;
+  flex: 1 1 auto;
+  justify-content: center;
   flex-wrap: wrap;
   gap: 4px;
   align-self: flex-end;
@@ -223,6 +289,7 @@
 }
 
 .transfer-option {
+  white-space: nowrap;
   min-height: 23px;
   padding: 2px 6px;
   border: 1px solid transparent;
@@ -243,11 +310,97 @@
   text-decoration: none;
 }
 
-.transfer-filter {
-  display: grid;
+.transfer-option[data-option="by"][aria-pressed="true"] {
+  background: #e8e8f8;
+  color: #4a4580;
+  border-color: #b7b5dc;
+}
+
+.transfer-arguments {
   flex: 1 1 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: flex-start;
+  min-width: 0;
+}
+
+.transfer-pickers {
+  flex: 1 1 182px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 173px), 1fr));
+  min-width: 0;
+  gap: 5px;
+}
+
+.transfer-pickers > .link-transfer-field,
+.transfer-filter {
+  background: #ffffffbf;
+  border: 1px solid #d1e0e5;
+  border-left: 3px solid #6997aa;
+  border-radius: 5px;
+  padding: 5px 7px 6px;
+}
+
+.transfer-pickers:only-child > .link-transfer-field:only-child {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 9px;
+  padding-block: 4px;
+}
+
+.transfer-pickers .link-transfer-field > label,
+.transfer-filter-heading strong {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 700;
+  font-size: 11px;
+  color: #24566b;
+}
+
+.transfer-pickers [data-option="by"] {
+  border-left-color: #8984c4;
+}
+
+.transfer-pickers [data-option="by"] > label {
+  color: #514984;
+}
+
+.transfer-filter {
+  flex: 2 1 380px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 4px 9px;
+  min-width: 0;
+}
+
+.transfer-filter-heading {
+  flex: 1 1 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.filter-bindings {
+  flex: 1.2 1 265px;
+  display: grid;
   min-width: 0;
   gap: 4px;
+}
+
+.filter-expression-row {
+  flex: 1 1 236px;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 4px 10px;
+}
+
+.filter-expression-row > label {
+  flex: 1 1 195px;
 }
 
 .condition-binding-row {
@@ -267,7 +420,9 @@
 }
 
 .condition-add-field {
-  justify-self: start;
+  min-height: 16px;
+  padding: 0;
+  font-size: 10px;
 }
 
 .condition-remove-field[aria-disabled="true"] {
@@ -284,13 +439,60 @@
   font-size: 11px;
 }
 
-.transfer-filter-preview {
-  grid-column: 1 / -1;
+/* Both layers share the input's typography and scroll offset. The native input keeps
+   the selection, caret, editing shortcuts and accessible value. */
+.filter-code {
+  display: grid;
+  position: relative;
   min-width: 0;
+}
+
+.filter-code .latex-code-editor {
+  font-weight: 400;
+  font-variant-ligatures: none;
+  height: 27px;
+  line-height: 17px;
+}
+
+.filter-code-highlight {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  white-space: pre;
+  overflow: hidden;
+  border: 1px solid transparent;
+  color: #243e4a;
+}
+
+.filter-code input {
+  color: transparent;
+  caret-color: #243e4a;
+}
+
+.filter-code input::placeholder {
+  color: #7b8b96;
+}
+
+@media (forced-colors: active) {
+  .filter-code-highlight { display: none; }
+  .filter-code input { color: CanvasText; }
+}
+
+.transfer-filter-preview {
+  display: inline-block;
+  min-width: 0;
+  max-width: 100%;
+  vertical-align: middle;
   overflow-x: auto;
   color: #344d5a;
   font-size: 12px;
 }
+
+.filter-expression-row .transfer-filter-preview {
+  padding: 4px 1px;
+}
+
+.transfer-filter-sql { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .link-transfer-field select,
 .link-transfer-field .source-table-quick-input {

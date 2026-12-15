@@ -25,7 +25,9 @@ import { kpiScenarioTypes, kpiStatuses, type KpiStatus } from './types';
 import { tableSourceCategories, type TableSourceCategory } from './types';
 import { memo, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { BlockMath, InlineMath } from 'react-katex';
-import katex, { type TrustContext } from 'katex';
+import katex from 'katex';
+import { allowFormulaSemanticClass, renderFormulaMarkup } from './formulaHtml';
+import { transferFilterParts } from './transferFilterHighlight';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
@@ -88,7 +90,7 @@ import { TableDiagram } from './TableDiagram';
 import { KpiSupportDialog, KpiSupportSummary } from './KpiSupportView';
 import type { SupportTarget } from './kpiSupport';
 import { canMoveTableField, moveTableField, separatedTransferFields } from './tableFieldMove';
-import { AreaTransferEditor, DisplayTransferEditor, SourceTransferEditor } from './LinkTransferEditors';
+import { AreaTransferEditor, DisplayTransferEditor, SourceTransferEditor, TransferFilterPreview } from './LinkTransferEditors';
 import { FloatingOptionList } from './FloatingOptionList';
 import { citationFormulaOptions, kpiSymbolReplacer, sourceTransferSymbols, updateSourceTransfer } from './sourceTransferSymbols';
 import { groupedTransferNotation, groupLabelLatex, sourceTransferDimensions } from './transferGrouping';
@@ -2274,7 +2276,7 @@ function SpatialScaleBadges({
     const by = transfer.by?.map(fieldName).filter(Boolean).join(', ');
     return <><span className="scale-operator-label">{operator.group === 'L2L' && 'via '}<TransferBadges operator={operator} /></span>{weightLabel && <> (weight {weightLabel})</>}
       {transfer.targetWeights && <> · Target weights {fieldName(transfer.targetWeights)}</>}
-      {transfer.filter && <> · Filter {transfer.filter.expression}</>}{by && <> · By {by}</>}</>;
+      {transfer.filter && <> · Filter <TransferFilterPreview filter={transfer.filter} parts={transferFilterParts(kpi, transfer.filter)} /></>}{by && <> · By {by}</>}</>;
   };
   const previewResult = (transfer?: AreaTransfer) => {
     const expression = transfer?.postExpression?.trim() || transfer?.resultLatex?.trim();
@@ -7433,9 +7435,52 @@ function KpiSourceEditor({
     const fieldDomain = sourceItemFieldDomain(config, item);
     const dimensions = sourceItemDimensions(config, item);
     const isGrouped = item.type === 'dataField' && item.transfer?.by !== undefined;
+    const hasTransfer = item.type === 'dataField' && !!item.transfer && !fieldOwner && !filterMode;
+    const metadata = <>
+      {fieldDomain ? <div className={`selected-source-domain ${fieldDomain.enumId ? 'is-global' : 'is-custom'}${isGrouped ? ' is-grouped-source' : ''}`}>
+        <span>
+          <b>{fieldDomain.name}</b>
+          <small>{fieldDomain.options.length ? fieldDomain.options.join(', ') : 'No options defined'}</small>
+        </span>
+        {fieldDomain.enumId ? <ViewDomainButton domainId={fieldDomain.enumId} domainName={fieldDomain.name} onView={viewSourceDimensionDomain} /> : null}
+      </div> : null}
+      {dimensions.length ? <div className="selected-source-dimensions" aria-label={`Dimensions for ${label}`}>
+        {dimensions.map((dimension) => {
+          const globalDomain = linkedDomainDefinition(config, dimension.enumId);
+          return <div className={`selected-source-dimension ${globalDomain ? 'is-global' : 'is-custom'}`} key={`${dimension.isGrouped ? 'group' : 'source'}:${dimension.id}`}>
+            <span>
+              <b>{dimension.isGrouped ? 'Group by' : isGrouped ? 'Source dimension ·' : 'by'} {dimension.name || 'Untitled dimension'}</b>
+              <small>{globalDomain ? `Domain ${globalDomain.name || 'Untitled domain'} · ` : ''}{dimensionOptionsLabel(dimension)}</small>
+            </span>
+            {globalDomain ? <ViewDomainButton domainId={globalDomain.id} domainName={globalDomain.name} onView={viewSourceDimensionDomain} /> : null}
+          </div>;
+        })}
+      </div> : null}
+    </>;
+    const notation = groupedNotation ? <div className="selected-source-scenarios">{notationRows.map(({ variant, latex, role, network }) => {
+      const scenario = (variant.type === 'dataField' || variant.type === 'kpi') && variant.scenarioSlot !== undefined ? kpi.scenarioNames[variant.scenarioSlot] : undefined;
+      const notationLabel = [role && `${role} · ${network} Link`, scenario].filter(Boolean).join(' · ');
+      return <div className="selected-source-scenario" key={`${variant.id}:${role ?? ''}`} data-kpi-source-id={variant.id}>
+        <span className="source-summary-dimension-badge">
+          {role && network && <>{role} · <NetworkBadge network={network} /> Link{scenario && ' · '}</>}{scenario}
+        </span>
+        <DebouncedInput className="latex-code-editor" value={latex} placeholder="LaTeX symbol" aria-label={`${notationLabel} LaTeX for ${label}`}
+          title={scenario ? 'The scenario suffix is retained automatically.' : undefined} onValueChange={value => {
+            if (role === 'Conflated' && variant.type === 'dataField' && variant.transfer) {
+              const resultLatex = scenario ? scenarioLatex(scenarioBaseFromLatex(value, scenario), scenario) : value;
+              const sources = kpi.sources.map(entry => entry.id === variant.id ? { ...variant, transfer: { ...variant.transfer!, resultLatex } } : entry);
+              onChange(sources, replaceKpiSourceLatex(kpi, variant, latex, resultLatex));
+            } else updateItem(variant.id, { latex: value });
+          }} />
+        <span className="source-latex-preview">{latex.trim() ? <InlineMath math={latex} errorColor="#b42318" /> : '—'}</span>
+      </div>;
+    })}</div> : <>
+      <DebouncedInput className="latex-code-editor" value={item.latex} title={(item.type === 'dataField' || item.type === 'kpi') && item.scenarioSlot !== undefined ? 'This is the expression inserted into formulas. The scenario suffix is retained automatically.' : undefined} placeholder="LaTeX symbol" aria-label={`LaTeX for ${sourceItemLabel(config, item)}${(item.type === 'dataField' || item.type === 'kpi') && item.scenarioSlot !== undefined ? ` — ${kpi.scenarioNames[item.scenarioSlot]}` : ''}`} onValueChange={(latex) => updateItem(item.id, { latex })} />
+      <span className="source-latex-preview">{item.latex.trim() ? <InlineMath math={item.latex} errorColor="#b42318" /> : '—'}</span>
+    </>;
     return (
     <div
-      className={`selected-source-row ${groupedNotation ? 'is-scenario-pair' : ''} ${item.type === 'custom' ? 'is-custom' : ''} ${selectedField ? `flag-tone-${fieldFlagTone(selectedField)}` : ''} ${item.type === 'lookup' ? 'is-lookup' : ''} ${variants.some((variant) => variant.id === transientHighlightedSourceId) ? 'is-kpi-source-highlighted' : ''}`}
+      className={`selected-source-row ${hasTransfer ? 'has-transfer' : ''} ${groupedNotation ? 'is-scenario-pair' : ''} ${item.type === 'custom' ? 'is-custom' : ''} ${selectedField ? `flag-tone-${fieldFlagTone(selectedField)}` : ''} ${item.type === 'lookup' ? 'is-lookup' : ''} ${variants.some((variant) => variant.id === transientHighlightedSourceId) ? 'is-kpi-source-highlighted' : ''}`}
       data-kpi-source-id={item.id}
       key={item.id}
       onClick={(event) => {
@@ -7449,51 +7494,19 @@ function KpiSourceEditor({
         : <div className="selected-source-term" title={sourceItemTooltip(config, item)}>
           <strong><span className="selected-source-name">{label}</span>{item.type === 'kpi' ? <SourceStatusBadge status={sourceStatus(config, [item])} compact /> : null}{unusedFlag}<FieldFlags field={selectedField} compact /></strong>
           {item.type === 'dataField' && item.transfer && !sourceTransferIssue(config, item) ? <span className="source-summary-dimension-badge">conflated to <NetworkBadge network={item.transfer.targetNetwork} /> {config.spatialScaleDefinitions.link.name}</span> : null}
-          {fieldDomain ? <div className={`selected-source-domain ${fieldDomain.enumId ? 'is-global' : 'is-custom'}${isGrouped ? ' is-grouped-source' : ''}`}>
-            <span>
-              <b>{fieldDomain.name}</b>
-              <small>{fieldDomain.options.length ? fieldDomain.options.join(', ') : 'No options defined'}</small>
-            </span>
-            {fieldDomain.enumId ? <ViewDomainButton domainId={fieldDomain.enumId} domainName={fieldDomain.name} onView={viewSourceDimensionDomain} /> : null}
-          </div> : null}
-          {dimensions.length ? <div className="selected-source-dimensions" aria-label={`Dimensions for ${label}`}>
-            {dimensions.map((dimension) => {
-              const globalDomain = linkedDomainDefinition(config, dimension.enumId);
-              return <div className={`selected-source-dimension ${globalDomain ? 'is-global' : 'is-custom'}`} key={`${dimension.isGrouped ? 'group' : 'source'}:${dimension.id}`}>
-                <span>
-                  <b>{dimension.isGrouped ? 'Group by' : isGrouped ? 'Source dimension ·' : 'by'} {dimension.name || 'Untitled dimension'}</b>
-                  <small>{globalDomain ? `Domain ${globalDomain.name || 'Untitled domain'} · ` : ''}{dimensionOptionsLabel(dimension)}</small>
-                </span>
-                {globalDomain ? <ViewDomainButton domainId={globalDomain.id} domainName={globalDomain.name} onView={viewSourceDimensionDomain} /> : null}
-              </div>;
-            })}
-          </div> : null}
+          {!hasTransfer && metadata}
         </div>}
-      {groupedNotation ? <div className="selected-source-scenarios">{notationRows.map(({ variant, latex, role, network }) => {
-        const scenario = (variant.type === 'dataField' || variant.type === 'kpi') && variant.scenarioSlot !== undefined ? kpi.scenarioNames[variant.scenarioSlot] : undefined;
-        const notationLabel = [role && `${role} · ${network} Link`, scenario].filter(Boolean).join(' · ');
-        return <div className="selected-source-scenario" key={`${variant.id}:${role ?? ''}`} data-kpi-source-id={variant.id}>
-          <span className="source-summary-dimension-badge">
-            {role && network && <>{role} · <NetworkBadge network={network} /> Link{scenario && ' · '}</>}{scenario}
-          </span>
-          <DebouncedInput className="latex-code-editor" value={latex} placeholder="LaTeX symbol" aria-label={`${notationLabel} LaTeX for ${label}`}
-            title={scenario ? 'The scenario suffix is retained automatically.' : undefined} onValueChange={value => {
-              if (role === 'Conflated' && variant.type === 'dataField' && variant.transfer) {
-                const resultLatex = scenario ? scenarioLatex(scenarioBaseFromLatex(value, scenario), scenario) : value;
-                const sources = kpi.sources.map(entry => entry.id === variant.id ? { ...variant, transfer: { ...variant.transfer!, resultLatex } } : entry);
-                onChange(sources, replaceKpiSourceLatex(kpi, variant, latex, resultLatex));
-              } else updateItem(variant.id, { latex: value });
-            }} />
-          <span className="source-latex-preview">{latex.trim() ? <InlineMath math={latex} errorColor="#b42318" /> : '—'}</span>
-        </div>;
-      })}</div> : <>
-      <DebouncedInput className="latex-code-editor" value={item.latex} title={(item.type === 'dataField' || item.type === 'kpi') && item.scenarioSlot !== undefined ? 'This is the expression inserted into formulas. The scenario suffix is retained automatically.' : undefined} placeholder="LaTeX symbol" aria-label={`LaTeX for ${sourceItemLabel(config, item)}${(item.type === 'dataField' || item.type === 'kpi') && item.scenarioSlot !== undefined ? ` — ${kpi.scenarioNames[item.scenarioSlot]}` : ''}`} onValueChange={(latex) => updateItem(item.id, { latex })} />
-      <span className="source-latex-preview">{item.latex.trim() ? <InlineMath math={item.latex} errorColor="#b42318" /> : '—'}</span>
-      </>}
+      {!hasTransfer && notation}
       <button className="mini-icon-button edit-source-button" type="button" title="View or edit source" aria-label={`View or edit source ${label}`} onClick={() => editSelectedSource(item)}><Eye size={12} /></button>
       <button className="mini-icon-button danger" type="button" title="Remove source" aria-label={`Remove source ${label}`} onClick={() => onChange(kpi.sources.filter((entry) => sourceSelectionKey(entry) !== sourceSelectionKey(item)))}><Trash2 size={12} /></button>
-      {!filterMode && !fieldOwner && item.type === 'dataField' ? <SourceTransferEditor config={config} source={item}
+      {!filterMode && !fieldOwner && item.type === 'dataField' ? <SourceTransferEditor config={config} kpi={kpi} source={item}
         onChange={(transfer) => onChange(updateSourceTransfer(config, kpi, item, transfer))} /> : null}
+      {hasTransfer && <>
+        <div className="transfer-notation">
+          {!groupedNotation && <span>Symbol</span>}{notation}
+        </div>
+        {(fieldDomain || dimensions.length > 0) && <div className="transfer-source-metadata">{metadata}</div>}
+      </>}
     </div>
     );
   };
@@ -7641,7 +7654,20 @@ function KpiSourceEditor({
                 </button>;
               })}</div> : <p>Any source. Choose below to narrow the results.</p>}
             </section>
-          </> : <section className="selected-source-section">
+          </> : <section className="selected-source-section"
+            onClickCapture={event => {
+              // Keep the current scroll range when switching off an argument near the bottom.
+              const section = event.currentTarget;
+              if (!section.scrollTop || !(event.target as Element).closest('.transfer-option')) return;
+              const list = section.querySelector('.selected-source-list');
+              if (!list) return;
+              const bottom = section.getBoundingClientRect().top + section.clientTop + section.clientHeight;
+              const visibleHeight = bottom - parseFloat(getComputedStyle(section).paddingBottom) - list.getBoundingClientRect().top;
+              section.style.setProperty('--visible-list-height', `${Math.ceil(visibleHeight)}px`);
+            }}
+            onScroll={event => {
+              if (!event.currentTarget.scrollTop) event.currentTarget.style.removeProperty('--visible-list-height');
+            }}>
             <div className="popover-title">Selected sources</div>
             {(kpi.sources.length || selectedDataGroups.length) ? (
               <div className="selected-source-list">
@@ -8493,10 +8519,6 @@ const cacheFormulaResult = <T,>(cache: Map<string, T>, key: string, value: T) =>
   return value;
 };
 
-
-
-const allowFormulaSemanticClass = (context: TrustContext) => context.command === '\\htmlClass';
-
 const spatialScaleFormulaTokens = (config: KpiPoolConfig, formula: string): FormulaSemanticToken[] => [
   ...spatialScaleDefinitionKeys.flatMap((scale): FormulaSemanticToken[] => {
     const definition = config.spatialScaleDefinitions[scale];
@@ -8726,6 +8748,13 @@ const unusedKpiSourceIds = (config: KpiPoolConfig, kpi: KpiMetric): Set<string> 
   const transferFields = transferFieldDependencies(kpi);
   const transferSources = new Set<string>();
   const resultTransfers = [kpi.displayTransfer, ...Object.values(kpi.spatialScales).map(scale => scale.areaTransfer)];
+  const sourceTransfers = kpi.sources.flatMap(source => source.type === 'dataField' && source.transfer ? [source.transfer] : []);
+  for (const transfer of [...sourceTransfers, ...resultTransfers]) {
+    if (!transfer?.filter) continue;
+    for (const part of transferFilterParts(kpi, transfer.filter)) {
+      if (part.sourceId) transferSources.add(part.sourceId);
+    }
+  }
   for (const transfer of resultTransfers) {
     if (!transfer?.inputLatex) continue;
     const input = resolveTransferInput(config, kpi, transfer.inputLatex);
@@ -8929,24 +8958,7 @@ const renderFormulaHtml = (formula: string, decorated: string, inline: boolean) 
   const cacheKey = JSON.stringify([formula, decorated, inline]);
   const cached = formulaHtmlCache.get(cacheKey);
   if (cached !== undefined) return cached;
-  let rendered: string;
-  try {
-    rendered = katex.renderToString(decorated, {
-      displayMode: !inline,
-      errorColor: '#b42318',
-      output: 'html',
-      throwOnError: true,
-      strict: 'ignore',
-      trust: allowFormulaSemanticClass
-    });
-  } catch {
-    rendered = katex.renderToString(formula, {
-      displayMode: !inline,
-      errorColor: '#b42318',
-      output: 'html',
-      throwOnError: false
-    });
-  }
+  const rendered = renderFormulaMarkup(formula, decorated, inline);
   return cacheFormulaResult(formulaHtmlCache, cacheKey, rendered);
 };
 

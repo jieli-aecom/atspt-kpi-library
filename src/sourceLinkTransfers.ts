@@ -45,9 +45,9 @@ export const sourceTransferGroup = (config: ScaleConfig, table?: DataSource): 'L
 export const fieldKey = (ref: TransferField) => JSON.stringify([ref.dataSourceId, ref.fieldId]);
 
 // Filter aliases refer to upload fields. Skip literals during validation and renaming.
-export function mapFilterIdentifiers(expression: string, replace: (identifier: string) => string) {
+export function mapFilterIdentifiers(expression: string, replace: (identifier: string, offset: number) => string) {
   return expression.replace(/'(?:''|[^'])*'|"(?:""|[^"])*"|\b[a-z_]\w*\b/gi,
-    token => /^['"]/.test(token) ? token : replace(token));
+    (token, offset) => /^['"]/.test(token) ? token : replace(token, offset));
 }
 
 export function transferFilterIssue({ fields, expression, syntax }: TransferFilter): string | undefined {
