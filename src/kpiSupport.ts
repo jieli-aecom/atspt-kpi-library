@@ -25,7 +25,8 @@ export function traceKpiSupport(config: KpiPoolConfig, target: SupportTarget): K
     edges.get(from)!.add(to);
   };
   config.dataSources.forEach((table) => table.fields.forEach((field) => {
-    field.sources?.forEach((source) => {
+    if (!field.sources?.length) return;
+    effectiveKpiSources({ sources: field.sources }).forEach((source) => {
       if (source.type === 'dataField') connect(fieldKey(source.dataSourceId, source.fieldId), fieldKey(table.id, field.id));
     });
   }));

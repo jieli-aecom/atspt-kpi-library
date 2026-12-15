@@ -19,7 +19,7 @@ const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
 const metadata = app.slice(app.indexOf('const dimensionedSourceLabel ='), app.indexOf('const sourceItemTooltip ='));
 const row = app.slice(app.indexOf('  const renderSelectedSourceRow ='), app.indexOf('  const togglePickerGroup =', app.indexOf('  const renderSelectedSourceRow =')));
 const compiled = ts.transpileModule(`${metadata}
-  (function (config, item) {
+  (function (config, item, fieldOwner, filterMode = false) {
     const kpi = { sources: [item] };
     ${row}
     return renderSelectedSourceRow(item, sourceItemLabel(config, item));
@@ -27,10 +27,11 @@ const compiled = ts.transpileModule(`${metadata}
 const inert = () => null;
 const selectedRow = runInNewContext(compiled, {
   ...badges, React, sourceTransferDimensions, fieldFlagTone, sourceSpatialLabel, sourceTransferIssue, isScenarioTable, citationFormulaOptions,
-  selectionGroups: [], unusedSourceIds: new Set(), transientHighlightedSourceId: undefined, filterMode: false, fieldOwner: undefined,
+  selectionGroups: [], unusedSourceIds: new Set(), transientHighlightedSourceId: undefined,
   sourceItemTooltip: inert, viewSourceDimensionDomain: inert, ViewDomainButton: inert, DebouncedInput: inert,
-  FieldFlags: inert, InlineMath: inert, Eye: inert, Trash2: inert, SourceTransferEditor: inert
-}) as (config: KpiPoolConfig, source: KpiDataFieldSource) => React.ReactElement;
+  FieldFlags: inert, InlineMath: inert, Eye: inert, Trash2: inert,
+  SourceTransferEditor: ({ source }: { source: KpiDataFieldSource }) => React.createElement('div', { 'data-transfer-id': source.id })
+}) as (config: KpiPoolConfig, source: KpiDataFieldSource, fieldOwner?: { dataSourceId: string; fieldId: string }, filterMode?: boolean) => React.ReactElement;
 
 function fixture() {
   const config = createBlankConfig();
@@ -46,6 +47,18 @@ function fixture() {
   const render = () => renderToStaticMarkup(selectedRow(config, source));
   return { config, field, axis, source, render };
 }
+
+test('processing citations expose the transfer editor before and after configuration while source filters stay read-only', () => {
+  const { config, source } = fixture();
+  const owner = { dataSourceId: 'network', fieldId: 'processed' };
+  const render = () => renderToStaticMarkup(selectedRow(config, source, owner));
+  assert.match(render(), /data-transfer-id="citation"/);
+  assert.match(render(), /transfer-notation/);
+  assert.match(render(), /Group by Crash Type/);
+  delete source.transfer;
+  assert.match(render(), /data-transfer-id="citation"/);
+  assert.doesNotMatch(renderToStaticMarkup(selectedRow(config, source, undefined, true)), /data-transfer-id/);
+});
 
 test('a selected Count By field retains its own value domain and dimensions before its grouping fields', () => {
   const { field, render } = fixture();

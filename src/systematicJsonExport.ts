@@ -1,6 +1,7 @@
 import {
   linkNetworks,
   spatialScaleKeys,
+  type KpiDataFieldSource,
   type KpiMetric,
   type KpiPoolConfig
 } from './types';
@@ -21,6 +22,10 @@ function exportBasicLinks(config: KpiPoolConfig, kpi: KpiMetric) {
 }
 
 export const buildSystematicJsonExport = (config: KpiPoolConfig, kpis: readonly KpiMetric[]) => {
+  const exportCitation = (source: KpiDataFieldSource) => source.transfer ? { ...source, transfer: {
+    ...source.transfer, call: sourceTransferCall(config, source), symbols: sourceTransferSymbols(config, source),
+    resultDimensions: sourceTransferDimensions(config, source)
+  } } : source;
   const dataSourceGroupBySourceId = new Map(config.dataSourceGroups.flatMap((group) =>
     group.itemIds.map((sourceId) => [sourceId, group] as const)
   ));
@@ -38,7 +43,12 @@ export const buildSystematicJsonExport = (config: KpiPoolConfig, kpis: readonly 
     },
     Logic: config.logic,
     Constants: config.variables,
-    'Data Sources': config.dataSources,
+    'Data Sources': config.dataSources.map(table => ({
+      ...table,
+      fields: table.fields.map(field => field.sources ? {
+        ...field, sources: field.sources.map(source => source.type === 'dataField' ? exportCitation(source) : source)
+      } : field)
+    })),
     'Data Source Groups': config.dataSourceGroups,
     KPIs: kpis.map((kpi) => ({
       ID: kpi.id,
@@ -55,11 +65,7 @@ export const buildSystematicJsonExport = (config: KpiPoolConfig, kpis: readonly 
         if (source.type !== 'dataField') return source;
         const group = dataSourceGroupBySourceId.get(source.dataSourceId);
         return {
-          ...source,
-          ...(source.transfer ? { transfer: {
-            ...source.transfer, call: sourceTransferCall(config, source), symbols: sourceTransferSymbols(config, source),
-            resultDimensions: sourceTransferDimensions(config, source)
-          } } : {}),
+          ...exportCitation(source),
           ...(group ? { dataSourceGroupId: group.id, dataSourceGroupName: group.name } : {})
         };
       }),

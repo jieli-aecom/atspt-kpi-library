@@ -89,7 +89,7 @@ import { buildTableSchemaJsonExport } from './tableSchemaJsonExport';
 import { TableDiagram } from './TableDiagram';
 import { KpiSupportDialog, KpiSupportSummary } from './KpiSupportView';
 import type { SupportTarget } from './kpiSupport';
-import { canMoveTableField, moveTableField, separatedTransferFields } from './tableFieldMove';
+import { canMoveTableField, mapTransferFields, moveTableField, separatedTransferFields } from './tableFieldMove';
 import { AreaTransferEditor, DisplayTransferEditor, SourceTransferEditor, TransferFilterPreview } from './LinkTransferEditors';
 import { FloatingOptionList } from './FloatingOptionList';
 import { citationFormulaOptions, kpiSymbolReplacer, sourceTransferSymbols, updateSourceTransfer } from './sourceTransferSymbols';
@@ -98,7 +98,7 @@ import { operatorById, sourceSpatialUnit } from './sourceLinkTransfers';
 import { NetworkBadge, TransferBadges, TransferTypeBadge } from './TransferBadges';
 import { effectiveKpiSources, transferFieldDependencies } from './kpiSourceDependencies';
 import {
-  areaTransferIssue, displayTransferCall, mapEquationWeight, mapTransferExpressions, reconcileLinkTransfers, resolveTransferInput,
+  areaTransferIssue, displayTransferCall, fieldInputConfig, mapEquationWeight, mapTransferExpressions, reconcileLinkTransfers, resolveTransferInput,
   sourceSpatialLabel, sourceTransferIssue, supportsAreaTransfer, transferLengthSummary, withBasicLinkNetwork
 } from './linkTransfers';
 import { linkConfigurationIssue } from './linkConfigurationIssue';
@@ -4764,6 +4764,9 @@ function DataSourceHeader({
     const copiedFields = source.fields.filter((field) => !field.generatedRelationId);
     const fieldIdMap = new Map(copiedFields.map((field) => [field.id, createLocalId('field')]));
     const duplicateId = createLocalId('source');
+    const copyReference = <T extends { dataSourceId: string; fieldId: string },>(ref: T) =>
+      ref.dataSourceId === source.id && fieldIdMap.has(ref.fieldId)
+        ? { ...ref, dataSourceId: duplicateId, fieldId: fieldIdMap.get(ref.fieldId)! } : ref;
     const duplicate: DataSource = {
       ...source,
       id: duplicateId,
@@ -4774,10 +4777,9 @@ function DataSourceHeader({
         id: fieldIdMap.get(field.id)!,
         options: [...field.options],
         sources: field.sources?.map((item) => ({
-          ...item,
+          ...(item.type === 'dataField' ? copyReference(item) : item),
           id: createLocalId('field-source'),
-          ...(item.type === 'dataField' && item.dataSourceId === source.id && fieldIdMap.has(item.fieldId)
-            ? { dataSourceId: duplicateId, fieldId: fieldIdMap.get(item.fieldId)! } : {})
+          ...(item.type === 'dataField' && item.transfer ? { transfer: mapTransferFields(item.transfer, copyReference) } : {})
         })),
         formulas: field.formulas?.map((item) => ({ ...item, terms: item.terms.map((term) => ({ ...term })) }))
       })),
@@ -7436,7 +7438,7 @@ function KpiSourceEditor({
     const fieldDomain = sourceItemFieldDomain(config, item);
     const dimensions = sourceItemDimensions(config, item);
     const isGrouped = item.type === 'dataField' && item.transfer?.by !== undefined;
-    const hasTransfer = item.type === 'dataField' && !!item.transfer && !fieldOwner && !filterMode;
+    const hasTransfer = item.type === 'dataField' && !!item.transfer && !filterMode;
     const metadata = <>
       {fieldDomain ? <div className={`selected-source-domain ${fieldDomain.enumId ? 'is-global' : 'is-custom'}${isGrouped ? ' is-grouped-source' : ''}`}>
         <span>
@@ -7500,7 +7502,7 @@ function KpiSourceEditor({
       {!hasTransfer && notation}
       <button className="mini-icon-button edit-source-button" type="button" title="View or edit source" aria-label={`View or edit source ${label}`} onClick={() => editSelectedSource(item)}><Eye size={12} /></button>
       <button className="mini-icon-button danger" type="button" title="Remove source" aria-label={`Remove source ${label}`} onClick={() => onChange(kpi.sources.filter((entry) => sourceSelectionKey(entry) !== sourceSelectionKey(item)))}><Trash2 size={12} /></button>
-      {!filterMode && !fieldOwner && item.type === 'dataField' ? <SourceTransferEditor config={config} kpi={kpi} source={item}
+      {!filterMode && item.type === 'dataField' ? <SourceTransferEditor config={config} kpi={kpi} source={item}
         onChange={(transfer) => onChange(updateSourceTransfer(config, kpi, item, transfer))} /> : null}
       {hasTransfer && <>
         <div className="transfer-notation">
@@ -7890,7 +7892,11 @@ function FieldFormulaSummary({ config, table, field, showFormulas = true }: { co
     {sourceRows.length > 0 ? <div className="field-source-summary-row">
       From: {sourceRows.map((row, rowIndex) => <span key={row.key}>
       {rowIndex > 0 ? ' and ' : null}<strong>{row.label}</strong>{' '}<span>{row.fields.map((source, index) => <span key={source.id}>
-        {index > 0 ? ' · ' : null}<span data-field-source-id={source.id} className={`field-source-summary-item${highlight?.target.kind === 'source' && highlight.target.sourceId === source.id ? ' is-kpi-source-highlighted' : ''}`}>{source.name}</span>
+        {index > 0 ? ' · ' : null}<span data-field-source-id={source.id} className={`field-source-summary-item${highlight?.target.kind === 'source' && highlight.target.sourceId === source.id ? ' is-kpi-source-highlighted' : ''}`}>
+          {source.name}{source.transfer && <span className="source-transfer-destination">
+            <TransferBadges operator={source.transfer.operator} /> → <NetworkBadge network={source.transfer.targetNetwork} />
+          </span>}
+        </span>
       </span>)}</span>
       </span>)}
     </div> : null}
@@ -7908,6 +7914,7 @@ function FieldProcessingEditor({ config, table, field, onChange, onEditLibrarySo
   onEditLibrarySource: (target: SourceLibraryEditTarget) => void;
 }) {
   const context = useMemo(() => fieldFormulaContext(table, field), [table, field]);
+  const inputs = useMemo(() => fieldInputConfig(config, table, field.id), [config, table, field.id]);
   const [highlight, setHighlight] = useState<FormulaSourceHighlight>();
   const [highlightedFormula, setHighlightedFormula] = useState<number>();
   const [dragIndex, setDragIndex] = useState<number>();
@@ -7939,10 +7946,10 @@ function FieldProcessingEditor({ config, table, field, onChange, onEditLibrarySo
     const timer = window.setTimeout(() => { setHighlight(undefined); setHighlightedFormula(undefined); }, transientSourceHighlightDurationMs);
     return () => window.clearTimeout(timer);
   }, [highlight, highlightedFormula]);
-  const [expanded, setExpanded] = useState(() => formulas.length > 0);
+  const [expanded, setExpanded] = useState(() => formulas.length > 0 || !!field.sources?.length);
   return <details className="field-processing-editor" ref={editorRef} open={expanded} onToggle={(event) => setExpanded(event.currentTarget.open)}>
     <summary>Sources and processing formulae (optional)</summary>
-    <KpiSourceEditor config={config} kpi={context} compact fieldOwner={{ dataSourceId: table.id, fieldId: field.id }} transientHighlightedSource={highlight} onEditLibrarySource={onEditLibrarySource} onViewKpi={() => {}} onChange={(sources, updates) => onChange({
+    <KpiSourceEditor config={inputs} kpi={context} compact fieldOwner={{ dataSourceId: table.id, fieldId: field.id }} transientHighlightedSource={highlight} onEditLibrarySource={onEditLibrarySource} onViewKpi={() => {}} onChange={(sources, updates) => onChange({
       sources: sources.filter((source): source is FieldSourceItem => source.type !== 'kpi'),
       ...(updates ? { formulas: updates.description.formulas.flatMap((group) => group.items) } : {})
     })} />

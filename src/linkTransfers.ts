@@ -185,6 +185,12 @@ export const sourceTransferCall = (config: KpiPoolConfig, source: KpiDataFieldSo
     { type: 'dataField', dataSourceId: table.id, fieldId: source.fieldId }, transfer);
 };
 
+/** A processing field cannot supply its own value, weight, grouping or filter binding. */
+export function fieldInputConfig(config: KpiPoolConfig, owner: DataSource, fieldId: string): KpiPoolConfig {
+  return { ...config, dataSources: config.dataSources.map(table => table.id === owner.id
+    ? { ...table, fields: table.fields.filter(field => field.id !== fieldId) } : table) };
+}
+
 export const displayTransferCall = (config: KpiPoolConfig, kpi: KpiMetric): TransferCall | undefined => {
   const transfer = kpi.displayTransfer;
   const network = resultTransferNetwork(kpi, transfer);
@@ -204,7 +210,7 @@ export const areaTransferCall = (config: KpiPoolConfig, kpi: KpiMetric, scale: S
 
 /** Never turn a transfer into an unweighted, unfiltered or ungrouped one after losing a binding. */
 function reconcileTransfer<T extends TransferSelection>(config: KpiPoolConfig, transfer: T, group: TransferGroup,
-  kpi: KpiMetric, table?: DataSource, scale?: SpatialScaleKey): T {
+  source: KpiMetric | DataSource, scale?: SpatialScaleKey): T {
   const operator = transfer.operator && operatorById.get(transfer.operator);
   if (operator?.group !== group) {
     if (!transfer.operator && !transfer.filter && transfer.weight === undefined && !transfer.by && transfer.targetWeights === undefined &&
@@ -213,14 +219,14 @@ function reconcileTransfer<T extends TransferSelection>(config: KpiPoolConfig, t
   }
   const updated = { ...transfer };
   const target = 'targetNetwork' in transfer && isLinkNetwork(transfer.targetNetwork) ? transfer.targetNetwork : scale;
-  const layers = transferWeightLayers(config, table ?? kpi.linkNetwork, target);
+  const layers = transferWeightLayers(config, 'fields' in source ? source : source.linkNetwork, target);
   const sourceField = (ref: TransferField) => config.dataSources.find(t => t.id === ref.dataSourceId &&
-    (table ? t.id === table.id : matchesWeightLayer(t, layers.contribution)))
+    ('fields' in source ? t.id === source.id : matchesWeightLayer(t, layers.contribution)))
     ?.fields.find(f => f.id === ref.fieldId);
   const { weight, targetWeights, filter, by } = transfer;
   if (!operator.optionalParameters.includes('weight')) delete updated.weight;
   else if (weight && (weight.type === 'dataField' ? !isWeightField(config, layers.contribution, weight)
-    : table || !kpi.description.formulas.some(group => group.items.some(item => item.leftExpression.trim() === weight.leftExpression.trim())))) updated.weight = null;
+    : 'fields' in source || !source.description.formulas.some(group => group.items.some(item => item.leftExpression.trim() === weight.leftExpression.trim())))) updated.weight = null;
   if (!operator.optionalParameters.includes('target_weights')) delete updated.targetWeights;
   else if (targetWeights && !isWeightField(config, layers.share, targetWeights)) updated.targetWeights = null;
   if (filter && filter.fields.some(({ field }) => field.fieldId && !sourceField(field))) {
@@ -237,7 +243,7 @@ function reconcileTransfer<T extends TransferSelection>(config: KpiPoolConfig, t
 
 function reconcileResultTransfer<T extends AreaTransfer>(config: KpiPoolConfig, kpi: KpiMetric, transfer: T, group: 'L2L' | 'L2Z', scale?: SpatialScaleKey): T {
   if (transfer.sourceNetwork && transfer.sourceNetwork !== kpi.linkNetwork) return clearResultBinding(transfer);
-  return reconcileTransfer(config, transfer, group, kpi, undefined, scale);
+  return reconcileTransfer(config, transfer, group, kpi, scale);
 }
 
 /** Schema 61 allowed several basic networks. Prefer the one backing the author's existing results. */
@@ -284,10 +290,30 @@ function migrateBasicLinkSelection(config: KpiPoolConfig, kpi: KpiMetric, warnin
 /** Imports, library edits, and merges may change the layers or fields a transfer references. */
 export const reconcileLinkTransfers = (config: KpiPoolConfig, warnings?: string[]): KpiPoolConfig => {
   const tables = new Map(config.dataSources.map(table => [table.id, table]));
+  const reconcileCitation = (inputs: KpiPoolConfig, source: KpiDataFieldSource): KpiDataFieldSource => {
+    if (!source.transfer) return source;
+    const table = tables.get(source.dataSourceId);
+    const group = sourceTransferGroup(inputs, table);
+    if (!table || !group || (group === 'L2L' && (!table.linkNetwork || table.linkNetwork === source.transfer.targetNetwork))) {
+      const { transfer, ...rest } = source;
+      return rest;
+    }
+    const updated = reconcileTransfer(inputs, source.transfer, group, table);
+    return updated === source.transfer ? source : { ...source, transfer: updated };
+  };
   const dataSources = config.dataSources.map(table => {
-    if (table.linkNetwork === undefined || sourceTransferGroup(config, table) === 'L2L') return table;
-    const { linkNetwork, ...withoutNetwork } = table;
-    return withoutNetwork;
+    let next = table;
+    if (table.linkNetwork !== undefined && sourceTransferGroup(config, table) !== 'L2L') {
+      const { linkNetwork, ...withoutNetwork } = table;
+      next = withoutNetwork;
+    }
+    const fields = table.fields.map(field => {
+      if (!field.sources?.some(source => source.type === 'dataField' && source.transfer)) return field;
+      const inputs = fieldInputConfig(config, table, field.id);
+      const sources = field.sources.map(source => source.type === 'dataField' ? reconcileCitation(inputs, source) : source);
+      return sources.every((source, i) => source === field.sources![i]) ? field : { ...field, sources };
+    });
+    return fields.every((field, i) => field === table.fields[i]) ? next : { ...next, fields };
   });
   const kpis = config.kpis.map(kpi => {
     let next = migrateBasicLinkSelection(config, kpi, warnings);
@@ -323,17 +349,7 @@ export const reconcileLinkTransfers = (config: KpiPoolConfig, warnings?: string[
         ...next.spatialScales, [scale]: updated ? { ...preserved, areaTransfer: updated } : preserved
       } };
     }
-    const sources = kpi.sources.map(source => {
-      if (source.type !== 'dataField' || !source.transfer) return source;
-      const table = tables.get(source.dataSourceId);
-      const group = sourceTransferGroup(config, table);
-      if (!group || (group === 'L2L' && (!table?.linkNetwork || table.linkNetwork === source.transfer.targetNetwork))) {
-        const { transfer, ...rest } = source;
-        return rest;
-      }
-      const updated = reconcileTransfer(config, source.transfer, group, next, table);
-      return updated === source.transfer ? source : { ...source, transfer: updated };
-    });
+    const sources = kpi.sources.map(source => source.type === 'dataField' ? reconcileCitation(config, source) : source);
     return sources.every((source, index) => source === kpi.sources[index]) ? next : { ...next, sources };
   });
   return kpis.every((kpi, index) => kpi === config.kpis[index]) && dataSources.every((table, index) => table === config.dataSources[index])

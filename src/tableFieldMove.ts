@@ -32,15 +32,46 @@ const staysWithCitation = (inputFieldId: string, citationFieldId: string, movedF
 export function separatedTransferFields(config: KpiPoolConfig, tableId: string, fieldId: string) {
   let grouping = 0;
   let conditions = 0;
-  for (const kpi of config.kpis) {
-    for (const source of kpi.sources) {
+  const countSeparated = (sources: KpiSourceItem[]) => {
+    for (const source of sources) {
       if (source.type !== 'dataField' || source.dataSourceId !== tableId) continue;
       const transfer = source.transfer;
       if (transfer?.by?.some(ref => ref.fieldId && !staysWithCitation(ref.fieldId, source.fieldId, fieldId))) grouping++;
       if (transfer?.filter?.fields.some(({ field }) => field.fieldId && !staysWithCitation(field.fieldId, source.fieldId, fieldId))) conditions++;
     }
+  };
+  for (const kpi of config.kpis) countSeparated(kpi.sources);
+  for (const table of config.dataSources) {
+    for (const field of table.fields) if (field.sources) countSeparated(field.sources);
   }
   return { grouping, conditions };
+}
+
+/** Local references (Filter and By) must stay with the citation. Weights follow their layer. */
+export function mapTransferFields<T extends TransferSelection>(
+  transfer: T, map: (ref: TransferField, local: boolean) => TransferField
+): T {
+  let next = transfer;
+  if (transfer.weight?.type === 'dataField') {
+    const weight = map(transfer.weight, false);
+    if (weight !== transfer.weight) next = { ...next, weight: weight.fieldId ? weight : null };
+  }
+  if (transfer.targetWeights) {
+    const targetWeights = map(transfer.targetWeights, false);
+    if (targetWeights !== transfer.targetWeights) next = { ...next, targetWeights: targetWeights.fieldId ? targetWeights : null };
+  }
+  if (transfer.by) {
+    const by = transfer.by.map(ref => map(ref, true));
+    if (by.some((ref, i) => ref !== transfer.by![i])) next = { ...next, by };
+  }
+  if (transfer.filter) {
+    const fields = transfer.filter.fields.map(binding => {
+      const field = map(binding.field, true);
+      return field === binding.field ? binding : { ...binding, field };
+    });
+    if (fields.some((f, i) => f !== transfer.filter!.fields[i])) next = { ...next, filter: { ...transfer.filter, fields } };
+  }
+  return next;
 }
 
 /** Move a field and follow its references, preserving expressions and operator choices. */
@@ -79,21 +110,9 @@ export const moveTableField = (
     return entry;
   });
 
-  const dataSources = movedTables.map((table) => ({
-    ...table,
-    fields: table.fields.map((entry) => entry.sources?.some((item) =>
-      item.type === 'dataField' && item.dataSourceId === source.id && item.fieldId === field.id
-    ) ? {
-      ...entry,
-      sources: entry.sources.map((item) => item.type === 'dataField' && item.dataSourceId === source.id && item.fieldId === field.id
-        ? { ...item, dataSourceId: target.id } : item)
-    } : entry)
-  }));
-
   const isMoved = (ref: { dataSourceId: string; fieldId: string }) =>
     ref.dataSourceId === source.id && ref.fieldId === field.id;
 
-  // Only Filter and By must stay with the citation. Both weights follow their layer.
   const moveTransfer = <T extends TransferSelection>(transfer: T, citation?: TransferField): T => {
     const move = (ref: TransferField, local = true): TransferField => {
       if (!ref.fieldId) return ref;
@@ -103,34 +122,23 @@ export const moveTableField = (
       }
       return isMoved(ref) ? { ...ref, dataSourceId: target.id } : ref;
     };
-    let next = transfer;
-    if (transfer.weight?.type === 'dataField') {
-      const weight = move(transfer.weight, false);
-      if (weight !== transfer.weight) next = { ...next, weight: weight.fieldId ? weight : null };
-    }
-    if (transfer.targetWeights) {
-      const targetWeights = move(transfer.targetWeights, false);
-      if (targetWeights !== transfer.targetWeights) next = { ...next, targetWeights: targetWeights.fieldId ? targetWeights : null };
-    }
-    if (transfer.by) {
-      const by = transfer.by.map(ref => move(ref));
-      if (by.some((ref, i) => ref !== transfer.by![i])) next = { ...next, by };
-    }
-    if (transfer.filter) {
-      const fields = transfer.filter.fields.map(binding => {
-        const field = move(binding.field);
-        return field === binding.field ? binding : { ...binding, field };
-      });
-      if (fields.some((f, i) => f !== transfer.filter!.fields[i])) next = { ...next, filter: { ...transfer.filter, fields } };
-    }
-    return next;
+    return mapTransferFields(transfer, move);
   };
-  const moveSource = (item: KpiSourceItem): KpiSourceItem => {
+  const moveSource = <T extends KpiSourceItem>(item: T): T => {
     if (item.type !== 'dataField') return item;
     const next = isMoved(item) ? { ...item, dataSourceId: target.id } : item;
     const transfer = item.transfer && moveTransfer(item.transfer, item);
     return transfer === item.transfer ? next : { ...next, transfer };
   };
+
+  const dataSources = movedTables.map(table => {
+    const fields = table.fields.map(entry => {
+      if (!entry.sources?.length) return entry;
+      const sources = entry.sources.map(moveSource);
+      return sources.every((item, i) => item === entry.sources![i]) ? entry : { ...entry, sources };
+    });
+    return fields.every((entry, i) => entry === table.fields[i]) ? table : { ...table, fields };
+  });
 
   const kpis = config.kpis.map((kpi) => {
     const sources = kpi.sources.map(moveSource);

@@ -2,10 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createBlankConfig, createBlankKpi, repairConfig, prepareForExport, kpiPoolConfigSchema, reconcileFieldSources } from '../src/configSchema.ts';
 import { mergeConcurrentConfig } from '../src/configMerge.ts';
-import { moveTableField } from '../src/tableFieldMove.ts';
-import { CURRENT_SCHEMA_VERSION, type DataSource, type DataSourceField, type KpiFormulaItem } from '../src/types.ts';
+import { moveTableField, separatedTransferFields } from '../src/tableFieldMove.ts';
+import { linkConfigurationIssue } from '../src/linkConfigurationIssue.ts';
+import { fieldInputConfig, reconcileLinkTransfers, sourceTransferCall } from '../src/linkTransfers.ts';
+import { fieldSourceRows } from '../src/fieldSourceSummary.ts';
+import { traceKpiSupport } from '../src/kpiSupport.ts';
+import { buildSystematicJsonExport } from '../src/systematicJsonExport.ts';
+import { CURRENT_SCHEMA_VERSION, type DataSource, type DataSourceField, type KpiDataFieldSource, type KpiFormulaItem } from '../src/types.ts';
 
-const field = (id: string): DataSourceField => ({ id, name: id, meaning: '', details: '', preprocessingNeeded: false, preferredLatex: '', dataType: 'number', valueUnit: '', options: [] });
+const field = (id: string): DataSourceField => ({ id, name: id, status: 'Ready', meaning: '', details: '', preprocessingNeeded: false, preferredLatex: '', dataType: 'number', valueUnit: '', options: [] });
 const formula: KpiFormulaItem = { tag: 'Adjusted', formula: 'y = x + c', leftExpression: 'y', rightExpression: 'x + c', generalExplanation: 'Adjust the observation', terms: [{ term: 'c', explanation: 'Calibration' }] };
 const fixture = () => {
   const config = createBlankConfig();
@@ -99,6 +104,91 @@ test('hosted merge preserves field processing and table descriptions', () => {
   assert.equal(merged.title, 'Remote title');
   assert.equal(merged.dataSources[0].description, 'Edited description');
   assert.deepEqual(merged.dataSources[0].fields[1].formulas, []);
+});
+
+const ref = (dataSourceId: string, fieldId: string) => ({ type: 'dataField' as const, dataSourceId, fieldId });
+function processingFixture() {
+  const config = fixture();
+  const [owner, input] = config.dataSources;
+  owner.linkNetwork = 'TDM';
+  input.linkNetwork = 'Rhino';
+  input.fields.push(field('value'), field('volume'), field('year'), { ...field('mode'), dataType: 'enum', options: ['Bus', 'Car'] });
+  config.dataSources.push({ ...input, id: 'other', fields: [] });
+  const processed = owner.fields[1];
+  const citation: KpiDataFieldSource = { ...ref(input.id, 'value'), id: 'input', latex: 'x',
+    transfer: {
+      targetNetwork: 'TDM', operator: 'L2L_QUANTITY', resultLatex: 'x_T', valueLengthProp: false,
+      weight: ref(input.id, 'volume'), targetWeights: ref(owner.id, 'raw'), by: [ref(input.id, 'mode')],
+      filter: { syntax: 'sql', fields: [{ field: ref(input.id, 'year'), alias: 'y' }], expression: 'y >= 2020' }
+    } };
+  processed.sources = [citation];
+  processed.formulas = [{ ...formula, formula: 'y = x_T', rightExpression: 'x_T' }];
+  config.kpis[0].sources = [{ ...ref(owner.id, processed.id), id: 'derived', latex: 'y' }];
+  return { config, owner, processed, citation, input };
+}
+
+test('field conflations preserve arguments, symbols, groups and indirect KPI dependencies through save and reload', () => {
+  const { config, processed, citation } = processingFixture();
+  assert.equal(linkConfigurationIssue(config), undefined);
+  for (const status of ['Ready', 'invalid']) {
+    const saved = JSON.parse(JSON.stringify(prepareForExport(config)));
+    saved.dataSources[0].fields[1].status = status;
+    const restored = repairConfig(saved).config;
+    const field = restored.dataSources[0].fields[1];
+    assert.deepEqual(field.sources, [citation]);
+    assert.deepEqual(field.formulas, processed.formulas);
+    assert.equal(reconcileLinkTransfers(restored), restored);
+    assert.equal(fieldSourceRows(restored, field)[0].fields[0].transfer?.operator.id, 'L2L_QUANTITY');
+    const report = buildSystematicJsonExport(restored, restored.kpis);
+    const exported = report['Data Sources'][0].fields[1].sources![0];
+    assert.equal(exported.type, 'dataField');
+    const call = sourceTransferCall(restored, citation);
+    assert.equal(call?.value_length_prop, false);
+    assert.deepEqual(exported.transfer, {
+      ...citation.transfer, call,
+      symbols: { original: { network: 'Rhino', latex: 'x' }, conflated: { network: 'TDM', latex: 'x_T' } },
+      resultDimensions: [{ id: 'mode', name: 'mode', options: ['Bus', 'Car'] }]
+    });
+    for (const dependency of [citation, citation.transfer!.weight!, citation.transfer!.targetWeights!,
+      citation.transfer!.by![0], citation.transfer!.filter!.fields[0].field]) {
+      if (dependency.type === 'dataField') assert.equal(traceKpiSupport(restored, dependency)[0].indirect?.[1].label, 'processed');
+    }
+  }
+});
+
+test('field processing blocks self-weights and preserves incomplete transfer choices for repair', () => {
+  const { config, processed, citation, owner } = processingFixture();
+  const available = fieldInputConfig(config, owner, processed.id);
+  assert.deepEqual(available.dataSources[0].fields.map(f => f.id), ['raw']);
+  citation.transfer!.targetWeights = ref(owner.id, processed.id);
+  assert.match(linkConfigurationIssue(config)!, /Observations.*processed.*share weight/);
+  const repaired = reconcileLinkTransfers(config);
+  const source = repaired.dataSources[0].fields[1].sources![0] as KpiDataFieldSource;
+  assert.equal(source.transfer?.targetWeights, null);
+  assert.equal(sourceTransferCall(repaired, source), undefined);
+  assert.equal(source.transfer?.resultLatex, 'x_T');
+  assert.deepEqual(repaired.dataSources[0].fields[1].formulas, processed.formulas);
+});
+
+test('processing weights follow field moves and separated point filter and By choices stay visible', () => {
+  const { config, citation, input } = processingFixture();
+  const moved = moveTableField(config, input.id, 'volume', 'other').config;
+  const first = moved.dataSources[0].fields[1].sources![0] as KpiDataFieldSource;
+  assert.deepEqual(first.transfer?.weight, ref('other', 'volume'));
+  assert.equal(linkConfigurationIssue(moved), undefined);
+  for (const table of config.dataSources.slice(1)) {
+    table.spatialUnit = 'Point';
+    delete table.linkNetwork;
+  }
+  citation.transfer!.operator = 'P2L_COUNT';
+  assert.deepEqual(separatedTransferFields(config, input.id, 'value'), { grouping: 1, conditions: 1 });
+  const next = moveTableField(config, input.id, 'value', 'other').config;
+  const source = next.dataSources[0].fields[1].sources![0] as KpiDataFieldSource;
+  assert.equal(source.dataSourceId, 'other');
+  assert.deepEqual(source.transfer?.by, [ref('other', '')]);
+  assert.deepEqual(source.transfer?.filter?.fields[0].field, ref('other', ''));
+  assert.equal(source.transfer?.filter?.expression, 'y >= 2020');
+  assert.match(linkConfigurationIssue(next)!, /processed.*filter/);
 });
 
 test('future schemas still fail closed', () => {

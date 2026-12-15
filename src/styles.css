@@ -7646,6 +7646,7 @@ h1 {
 }
 .field-source-summary-row strong { font-weight: 650; }
 .field-source-summary-item { color: #397562; }
+.field-source-summary-item .source-transfer-destination { display: inline-flex; margin-left: 5px; }
 .diagram-field-summary .field-formula-summary { display: block; margin: 0; padding: 0; }
 .diagram-field-summary .field-source-summary-row {
   display: block;
