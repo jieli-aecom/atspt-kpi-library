@@ -9,7 +9,7 @@ import { FloatingOptionList } from './FloatingOptionList';
 import { NetworkBadge, TransferBadges } from './TransferBadges';
 import { TransferOperatorPicker } from './TransferOperatorPicker';
 import { TransferInputPicker } from './TransferInputPicker';
-import { areaTransferIssue, displayTransferIssue, fieldKey, mapFilterIdentifiers, sourceTransferGroup, sourceTransferIssue, supportsAreaTransfer, transferOperators, type TransferGroup } from './linkTransfers';
+import { areaTransferIssue, displayTransferIssue, fieldKey, lengthFlagLabels, mapFilterIdentifiers, sourceTransferGroup, sourceTransferIssue, supportsAreaTransfer, transferLengthSummary, transferOperators, type TransferGroup, type TransferOperator } from './linkTransfers';
 import { linkNetworks, type AreaTransfer, type TransferFilter, type TransferFilterField, type TransferSelection, type TransferField, type DataSource, type DataSourceField, type KpiDataFieldSource, type KpiMetric, type KpiPoolConfig, type LinkTransfer, type ResultLinkTransfer, type SpatialScaleKey, type TransferWeight } from './types';
 import './linkTransferEditors.css';
 
@@ -47,10 +47,11 @@ const weightKey = (weight: TransferWeight) => JSON.stringify(weight.type === 'da
   : [weight.type, weight.leftExpression]);
 
 function TransferFieldPicker<T extends { name: string; detail: string }>({
-  label, placeholder, options, keyOf, selectedKeys, selectionLabel, emptyMessage, onPick, grouping
+  label, placeholder, options, keyOf, selectedKeys, selectionLabel, emptyMessage, onPick, grouping, description
 }: {
   label: string;
   grouping?: boolean;
+  description?: string;
   placeholder: string;
   options: T[];
   keyOf: (option: T) => string;
@@ -93,6 +94,7 @@ function TransferFieldPicker<T extends { name: string; detail: string }>({
     <div className="source-table-quick-input" ref={anchorRef} title={selectionLabel || undefined}>
       <Search size={12} aria-hidden="true" />
       <input id={inputId} ref={inputRef} role="combobox" autoComplete="off" spellCheck={false} aria-autocomplete="list" aria-expanded={open}
+        aria-describedby={description ? `${inputId}-description` : undefined}
         aria-required="true" aria-invalid={selectedKeys.size === 0} aria-controls={open ? listId : undefined}
         aria-activedescendant={open && active >= 0 ? `${listId}-${active}` : undefined} placeholder={placeholder}
         value={open ? query : selectionLabel}
@@ -118,6 +120,7 @@ function TransferFieldPicker<T extends { name: string; detail: string }>({
           else showOptions();
         }}><ChevronDown size={12} aria-hidden="true" /></button>
     </div>
+    {description && <small className="transfer-by-domain" id={`${inputId}-description`}>{description}</small>}
     {open && <FloatingOptionList id={listId} role="listbox" aria-label={label} className="source-table-quick-options"
       anchorRef={anchorRef} listRef={listRef}>
       {matches.map((option, index) => {
@@ -151,16 +154,29 @@ function fieldChoices(tables: DataSource[]): FieldOption[] {
   })));
 }
 
-function ByPicker({ tables, by, onPick }: { tables: DataSource[]; by: TransferField[]; onPick: (field: TransferField) => void }) {
+function ByPicker({ config, tables, by, onPick }: {
+  config: KpiPoolConfig; tables: DataSource[]; by: TransferField[]; onPick: (field: TransferField) => void;
+}) {
+  const domainLabel = (field: DataSourceField) => {
+    if (field.dataType !== 'enum' && field.collectionItemType !== 'enum') return '';
+    if (!field.enumId) return 'Custom domain';
+    const domain = config.valueEnums.find(entry => entry.id === field.enumId);
+    return domain ? `Domain · ${domain.name.trim() || 'Untitled domain'}` : 'Missing domain';
+  };
   const fields = fieldChoices(tables);
-  const names = by.map(ref => {
-    const choice = fields.find(option => fieldKey(option.ref) === fieldKey(ref));
+  const options = fields.filter(choice => choice.field.dataType === 'enum').map(choice => ({
+    ...choice, detail: `${choice.detail} · ${domainLabel(choice.field)}`
+  }));
+  const selected = by.map(ref => fields.find(option => fieldKey(option.ref) === fieldKey(ref)));
+  const names = selected.map(choice => {
     if (!choice) return 'Missing field';
     return tables.length > 1 ? `${choice.name} · ${choice.detail}` : choice.name;
   });
-  return <TransferFieldPicker grouping label="By" placeholder="Search domain fields…" options={fields.filter(choice => choice.field.dataType === 'enum')}
+  const domains = selected.map(choice => choice && domainLabel(choice.field)).filter(Boolean);
+  return <TransferFieldPicker grouping label="By" placeholder="Search domain fields…" options={options}
     keyOf={choice => fieldKey(choice.ref)} selectedKeys={new Set(by.map(fieldKey))}
-    selectionLabel={names.join(', ')} emptyMessage="No domain fields on this source layer." onPick={choice => onPick(choice.ref)} />;
+    selectionLabel={names.join(', ')} description={domains.join(', ')}
+    emptyMessage="No domain fields on this source layer." onPick={choice => onPick(choice.ref)} />;
 }
 
 const blankField = (): TransferField => ({ type: 'dataField', dataSourceId: '', fieldId: '' });
@@ -304,6 +320,48 @@ function FilterEditor({ kpi, tables, filter, update }: {
   </div>;
 }
 
+function TransferLengthSettings({ operator, transfer, onChange }: {
+  operator: TransferOperator;
+  transfer: TransferSelection;
+  onChange: (selection: TransferSelection) => void;
+}) {
+  const name = useId();
+  const defaultValue = operator.lengthDefaults.value_length_prop;
+  const defaultWeight = transfer.weight ? operator.lengthDefaults.weight_length_prop : undefined;
+  if (defaultValue === undefined && defaultWeight === undefined) return null;
+  const summary = transferLengthSummary(operator, transfer);
+  const setFlag = (key: 'valueLengthProp' | 'weightLengthProp', value: boolean, defaultFlag: boolean) => {
+    const next = { ...transfer };
+    if (value === defaultFlag) delete next[key];
+    else next[key] = value;
+    onChange(next);
+  };
+  return <details className="transfer-length">
+    <summary><ChevronRight size={12} aria-hidden="true" />Length settings
+      {summary && <span>{summary}</span>}
+    </summary>
+    <div className="transfer-length-options">
+      {defaultValue !== undefined && <div role="radiogroup" aria-label="Source value">
+        {[true, false].map(proportional => {
+          const label = proportional ? lengthFlagLabels.proportional : lengthFlagLabels.invariant;
+          const isDefault = defaultValue === proportional;
+          return <label key={label} title={proportional ? 'The source value scales with link length, such as travel time.' : 'The source value stays constant across splits, such as lane count.'}>
+            <input type="radio" name={name} aria-label={label} aria-describedby={isDefault ? name : undefined}
+              checked={(transfer.valueLengthProp ?? defaultValue) === proportional}
+              onChange={() => setFlag('valueLengthProp', proportional, defaultValue)} />
+            {label}{isDefault && <small id={name}>default</small>}
+          </label>;
+        })}
+      </div>}
+      {defaultWeight !== undefined && <label title="Use for a contribution weight that scales with link length, such as VMT or lane-miles.">
+        <input type="checkbox" checked={transfer.weightLengthProp ?? defaultWeight}
+          onChange={event => setFlag('weightLengthProp', event.currentTarget.checked, defaultWeight)} />
+        {lengthFlagLabels.weight}
+      </label>}
+    </div>
+  </details>;
+}
+
 function OperatorControls({ group, transfer, onChange, tables, targets, weightOptions, source, config, kpi }: {
   kpi: KpiMetric;
   group: TransferGroup;
@@ -324,8 +382,10 @@ function OperatorControls({ group, transfer, onChange, tables, targets, weightOp
     return <button type="button" data-option={key} className={`link-transfer-action transfer-option${key === 'weight' ? ' primary-weight' : ''}`}
       aria-pressed={enabled} aria-label={`${enabled ? 'Remove' : 'Add'} ${label.toLowerCase()}`} onClick={() => {
         const next = { ...transfer };
-        if (enabled) delete next[key];
-        else if (key === 'filter') {
+        if (enabled) {
+          delete next[key];
+          if (key === 'weight') delete next.weightLengthProp;
+        } else if (key === 'filter') {
           const field = source && tables[0].fields.find(item => item.id === source.fieldId);
           const ref = source ? { type: 'dataField' as const, dataSourceId: source.dataSourceId, fieldId: source.fieldId } : blankField();
           next.filter = { syntax: 'sql', fields: [{ field: ref, alias: field ? sqlAlias(field) : '' }], expression: '' };
@@ -339,6 +399,8 @@ function OperatorControls({ group, transfer, onChange, tables, targets, weightOp
       const next = { ...transfer, operator: operator.id };
       if (!operator.optionalParameters.includes('weight')) delete next.weight;
       if (!operator.optionalParameters.includes('target_weights')) delete next.targetWeights;
+      if (operator.id !== selected?.id) delete next.valueLengthProp;
+      if (!operator.optionalParameters.includes('weight_length_prop')) delete next.weightLengthProp;
       onChange(next);
     }} />
     {selected && <div className="transfer-options" role="group" aria-label="Optional arguments">
@@ -356,9 +418,10 @@ function OperatorControls({ group, transfer, onChange, tables, targets, weightOp
           options={fieldOptions(config, targets)} weight={targetWeights ?? undefined} onPick={ref => {
             if (ref.type === 'dataField') onChange({ ...transfer, targetWeights: ref });
           }} />}
-        {by && <ByPicker tables={tables} by={by} onPick={field => onChange({ ...transfer, by: [field] })} />}
+        {by && <ByPicker config={config} tables={tables} by={by} onPick={field => onChange({ ...transfer, by: [field] })} />}
       </div>}
     </div>}
+    {selected && <TransferLengthSettings key={selected.id} operator={selected} transfer={transfer} onChange={onChange} />}
   </>;
 }
 

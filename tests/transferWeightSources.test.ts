@@ -77,6 +77,27 @@ test('both transfer weights count as table sources in readiness, support, filter
   assert.equal(buildTableSchemaJsonExport(config).PreprocessedConstants.observations.LinkNetwork, 'TMC');
 });
 
+test('JSON and Excel include length overrides, including false on a Quantity source', () => {
+  const { config, kpi } = fixture();
+  kpi.sources[0].transfer = { targetNetwork: 'TDM', operator: 'L2L_QUANTITY', valueLengthProp: false };
+  Object.assign(kpi.displayTransfer, { operator: 'L2L_QUALITY', valueLengthProp: true, weightLengthProp: true });
+  kpi.spatialScales.taz = { ...kpi.spatialScales.taz, applicable: true, areaTransfer: {
+    operator: 'L2Z_RATE', weight: weight('model', 'travel'), weightLengthProp: true
+  } };
+  const report = buildSystematicJsonExport(config, [kpi]);
+  const metric = report.KPIs[0];
+  const source = metric.Source[0];
+  assert.equal(source.type, 'dataField');
+  assert.equal(source.transfer?.call?.value_length_prop, false);
+  assert.equal(metric.DisplayTransfer?.call?.value_length_prop, true);
+  assert.equal(metric.DisplayTransfer?.call?.weight_length_prop, true);
+  assert.equal(metric['Spatial Scales'].taz.areaTransfer.call.weight_length_prop, true);
+  const [row] = buildKpiExcelRows(config, [kpi], { userGroups: [], useCases: [], performanceAreas: [] });
+  assert.match(row.sourceConflations!, /value_length_prop=false/);
+  assert.match(row.displayConflation!, /L2L_QUALITY\(.*value_length_prop=true, weight_length_prop=true\)/);
+  assert.match(row.displayConflation!, /L2Z_RATE\(.*weight_length_prop=true\)/);
+});
+
 test('the reporting export binds point layers and equation weights and preserves unfinished transfer selections', () => {
   const { config, kpi } = fixture();
   config.dataSources[0].spatialUnit = 'Point';

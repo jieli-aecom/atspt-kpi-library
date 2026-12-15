@@ -89,6 +89,8 @@ const operatorSelectionSchema = z.object({
   resultLatex: z.string().optional(),
   weight: transferWeightSchema.nullable().optional(),
   targetWeights: transferFieldSchema.nullable().optional(),
+  valueLengthProp: z.boolean().optional(),
+  weightLengthProp: z.boolean().optional(),
   by: z.array(transferFieldSchema).optional(),
   filter: z.object({
     syntax: z.enum(['sql', 'latex']),
@@ -146,6 +148,8 @@ const repairTransferSelection = (raw: Record<string, unknown>, tableId?: string)
   };
   if ((old && old[2].endsWith('W')) || raw.weight !== undefined) selection.weight = weight.success ? weight.data : null;
   if (raw.targetWeights !== undefined) selection.targetWeights = target.success ? target.data : null;
+  if (typeof raw.valueLengthProp === 'boolean') selection.valueLengthProp = raw.valueLengthProp;
+  if (typeof raw.weightLengthProp === 'boolean') selection.weightLengthProp = raw.weightLengthProp;
   if (raw.filter !== undefined) selection.filter = repairFilter(raw.filter);
   else if (tableId && raw.condition !== undefined && (raw.operator === 'P2L_COUNT' || raw.operator === 'P2L_COUNTBY')) {
     selection.filter = repairFilter(raw.condition, tableId);
@@ -2825,6 +2829,7 @@ export class UnsupportedSchemaVersionError extends Error {
 
 const LINK_NETWORK_SCHEMA_VERSION = 59;
 const TRANSFER_EQUATIONS_SCHEMA_VERSION = 62;
+const TRANSFER_SELECTION_SCHEMA_VERSION = 67;
 const migrateLinkNetworks = (config: KpiPoolConfig): KpiPoolConfig => ({
   ...config,
   dataSources: config.dataSources.map(table => table.spatialUnit === config.spatialScaleDefinitions.link.name
@@ -2918,16 +2923,18 @@ export const repairConfig = (input: unknown): RepairResult => {
 
   // Existing singleton networks remain valid. Only v58 and earlier need the TDM migration.
   const compatibleUpgrade = inputSchemaVersion >= 58 && inputSchemaVersion < CURRENT_SCHEMA_VERSION && isRecord(migratedInput);
+  // v68 adds optional overrides. Existing v67 selections already imply the endpoint defaults.
+  const needsTransferMigration = !Number.isFinite(inputSchemaVersion) || inputSchemaVersion < TRANSFER_SELECTION_SCHEMA_VERSION;
   const candidate = compatibleUpgrade ? { ...migratedInput, schemaVersion: CURRENT_SCHEMA_VERSION } : migratedInput;
   let current = isCurrentKpiPoolConfig(candidate) ? candidate : undefined;
-  if (current && compatibleUpgrade) current = migrateTransferSelections(current);
+  if (current && needsTransferMigration) current = migrateTransferSelections(current);
   if (current && kpiPoolConfigSchema.safeParse(current).success && reconcileFieldSources(current) === current.dataSources) {
     const migrated = inputSchemaVersion < LINK_NETWORK_SCHEMA_VERSION ? migrateLinkNetworks(current) : current;
     const kpis = migrated.kpis.map((kpi) => reconcileKpiScenarios(migrated, kpi));
     const config = kpis.every((kpi, index) => kpi === migrated.kpis[index]) ? migrated : { ...migrated, kpis };
     const warnings = compatibleUpgrade ? [`Upgraded schema version ${inputSchemaVersion} to ${CURRENT_SCHEMA_VERSION}.`] : [];
     const reconciled = reconcileLinkTransfers(config, warnings);
-    if (compatibleUpgrade) reportTransferMigrationIssues(reconciled, warnings);
+    if (needsTransferMigration) reportTransferMigrationIssues(reconciled, warnings);
     return { config: inputSchemaVersion < TRANSFER_EQUATIONS_SCHEMA_VERSION ? migrateSourceTransferSymbols(reconciled) : reconciled, warnings };
   }
 
@@ -3228,7 +3235,7 @@ export const repairConfig = (input: unknown): RepairResult => {
   const linkConfig = reconcileLinkTransfers(needsLinkMigration ? migrateLinkNetworks(repaired) : repaired, warnings);
   const needsSymbolMigration = !Number.isFinite(inputSchemaVersion) || inputSchemaVersion < TRANSFER_EQUATIONS_SCHEMA_VERSION;
   const reconciled = needsSymbolMigration ? migrateSourceTransferSymbols(linkConfig) : linkConfig;
-  if (!Number.isFinite(inputSchemaVersion) || inputSchemaVersion < CURRENT_SCHEMA_VERSION) reportTransferMigrationIssues(reconciled, warnings);
+  if (needsTransferMigration) reportTransferMigrationIssues(reconciled, warnings);
   const parsed = kpiPoolConfigSchema.safeParse(reconciled);
   if (!parsed.success) {
     warnings.push('The repaired configuration still had validation issues; preserved the repaired data for review.');

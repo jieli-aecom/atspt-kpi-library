@@ -49,7 +49,15 @@ test('all 20 operator choices support Filter and By, with Rate limited to lines 
       const optional = ['filter', 'by'];
       if (op.label === 'Quantity') optional.unshift('target_weights');
       if (!['Minimum', 'Maximum'].includes(op.label)) optional.unshift('weight');
+      const valueFlag = ['L2L_QUANTITY', 'L2L_QUALITY'].includes(op.id);
+      const weightFlag = ['L2L_QUALITY', 'L2L_RATE', 'L2L_CATEGORY', 'L2Z_QUALITY', 'L2Z_RATE', 'L2Z_CATEGORY'].includes(op.id);
+      if (valueFlag) optional.push('value_length_prop');
+      if (weightFlag) optional.push('weight_length_prop');
       assert.deepEqual(op.optionalParameters, optional);
+      assert.deepEqual(op.lengthDefaults, {
+        ...(valueFlag && { value_length_prop: op.id === 'L2L_QUANTITY' }),
+        ...(weightFlag && { weight_length_prop: false })
+      });
       assert.equal(op.id, group + '_' + op.label.toUpperCase());
       const source = group === 'P2L' ? 'points' : 'Rhino';
       const target = group === 'L2Z' ? 'taz' : 'OSM';
@@ -63,8 +71,58 @@ test('all 20 operator choices support Filter and By, with Rate limited to lines 
       assert.deepEqual(createTransferCall(op.id, target, source, value, { by: [by] }), { ...base, by });
       assert.deepEqual(createTransferCall(op.id, target, source, value, { weight, filter, by: [by] }),
         optional.includes('weight') ? { ...base, weight, filter, by } : undefined);
+      const flags = { valueLengthProp: op.label !== 'Quantity', weightLengthProp: true };
+      const scaled = { ...base, ...(valueFlag && { value_length_prop: flags.valueLengthProp }) };
+      assert.deepEqual(createTransferCall(op.id, target, source, value, flags), scaled);
+      if (optional.includes('weight')) {
+        assert.deepEqual(createTransferCall(op.id, target, source, value, { ...flags, weight, filter, by: [by] }),
+          { ...scaled, weight, filter, by, ...(weightFlag && { weight_length_prop: true }) });
+      }
       assert.equal(createTransferCall(op.id, target, source, value, { by: [ref('other', 'v')] }), undefined);
     }
+  }
+});
+
+test('schema 67 inherits length defaults and both import paths preserve overrides for source, display and area', () => {
+  const { config, kpi, value } = fixture();
+  const weight = ref(value.id, 'w');
+  const source = citation(value, { operator: 'L2L_QUANTITY', targetNetwork: 'TDM' });
+  kpi.sources = [source];
+  kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_QUALITY', weight };
+  kpi.spatialScales.taz = { ...kpi.spatialScales.taz, applicable: true, areaTransfer: { operator: 'L2Z_CATEGORY', weight } };
+  const prior = repairConfig({ ...config, schemaVersion: 67 }).config;
+  assert.deepEqual(prior.kpis[0].displayTransfer, kpi.displayTransfer);
+  assert.deepEqual((prior.kpis[0].sources[0] as KpiDataFieldSource).transfer, source.transfer);
+  assert.deepEqual(prior.kpis[0].spatialScales.taz.areaTransfer, kpi.spatialScales.taz.areaTransfer);
+  source.transfer!.valueLengthProp = false;
+  kpi.displayTransfer.valueLengthProp = true;
+  kpi.displayTransfer.weightLengthProp = true;
+  kpi.spatialScales.taz.areaTransfer!.weightLengthProp = true;
+  const saved = JSON.parse(JSON.stringify(prepareForExport(config)));
+  for (const status of [kpi.status, 'invalid']) {
+    const loaded = repairConfig({ ...saved, kpis: [{ ...saved.kpis[0], status }] }).config;
+    const metric = loaded.kpis[0];
+    assert.equal(sourceTransferCall(loaded, metric.sources[0] as KpiDataFieldSource)?.value_length_prop, false);
+    assert.equal(displayTransferCall(loaded, metric)?.value_length_prop, true);
+    assert.equal(displayTransferCall(loaded, metric)?.weight_length_prop, true);
+    assert.equal(areaTransferCall(loaded, metric, 'taz')?.weight_length_prop, true);
+    assert.equal(reconcileLinkTransfers(loaded), loaded);
+    const switched = withBasicLinkNetwork(metric, 'TMC');
+    assert.deepEqual(switched.displayTransfer, { targetNetwork: 'OSM' });
+    assert.deepEqual(switched.spatialScales.taz.areaTransfer, {});
+  }
+});
+
+test('repair drops irrelevant length flags, malformed booleans and overrides for missing weights', () => {
+  const { config, kpi, value } = fixture();
+  kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_RATE', valueLengthProp: true,
+    weight: ref(value.id, 'missing'), weightLengthProp: true };
+  const fixed = repairConfig(config).config;
+  assert.deepEqual(fixed.kpis[0].displayTransfer, { targetNetwork: 'OSM', operator: 'L2L_RATE', weight: null });
+  const display = { targetNetwork: 'OSM', operator: 'L2L_QUALITY', weight: ref(value.id, 'w') };
+  for (const flags of [{ valueLengthProp: 'true', weightLengthProp: 1 }, { valueLengthProp: false, weightLengthProp: false }]) {
+    const repaired = repairConfig({ ...config, kpis: [{ ...kpi, displayTransfer: { ...display, ...flags } }] });
+    assert.deepEqual(repaired.config.kpis[0].displayTransfer, display);
   }
 });
 

@@ -26,7 +26,7 @@ export type SpatialUnit = string;
 export const isSpatialUnit = (value: unknown): value is SpatialUnit =>
   typeof value === 'string';
 
-export const CURRENT_SCHEMA_VERSION = 67 as const;
+export const CURRENT_SCHEMA_VERSION = 68 as const;
 
 export const linkNetworks = ['TDM', 'TMC', 'Rhino', 'OSM'] as const;
 export type LinkNetwork = typeof linkNetworks[number];
@@ -49,6 +49,9 @@ export type TransferSelection = {
   resultLatex?: string;
   weight?: TransferWeight | null;
   targetWeights?: TransferField | null;
+  /** Omitted length flags inherit the selected operator's defaults. */
+  valueLengthProp?: boolean;
+  weightLengthProp?: boolean;
   filter?: TransferFilter;
   by?: TransferField[];
 };

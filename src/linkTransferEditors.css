@@ -316,6 +316,84 @@
   border-color: #b7b5dc;
 }
 
+.transfer-length {
+  flex: 1 1 100%;
+  min-width: 0;
+  font-size: 11px;
+  color: #405d6a;
+}
+
+.transfer-length > summary {
+  display: flex;
+  width: fit-content;
+  align-items: center;
+  gap: 4px;
+  min-height: 18px;
+  font-size: 10px;
+  color: #536d79;
+  cursor: pointer;
+}
+
+.transfer-length > summary::-webkit-details-marker,
+.transfer-length[open] > summary span {
+  display: none;
+}
+
+.transfer-length[open] > summary svg {
+  transform: rotate(90deg);
+}
+
+.transfer-length > summary:hover {
+  color: #24566b;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.transfer-length > summary span {
+  margin-left: 4px;
+  color: #24566b;
+  font-weight: 600;
+}
+
+.transfer-length-options,
+.transfer-length-options [role="radiogroup"] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+}
+
+.transfer-length-options {
+  padding: 3px 8px;
+  background: #ffffffa6;
+  border-radius: 5px;
+}
+
+.transfer-length-options label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 22px;
+  cursor: pointer;
+}
+
+.transfer-length-options small {
+  color: #60727b;
+}
+
+.transfer-length-options input {
+  width: 13px;
+  height: 13px;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  accent-color: #35687e;
+}
+
+.transfer-length-options input:focus-visible {
+  outline: 2px solid #537e92;
+  outline-offset: 2px;
+}
+
 .transfer-arguments {
   flex: 1 1 100%;
   display: flex;
@@ -360,11 +438,38 @@
 }
 
 .transfer-pickers [data-option="by"] {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
   border-left-color: #8984c4;
 }
 
 .transfer-pickers [data-option="by"] > label {
   color: #514984;
+}
+
+.transfer-by-domain {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: end;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: #eeedf9;
+  color: #514984;
+  font-size: 10px;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.transfer-pickers [data-option="by"] .source-table-quick-input {
+  grid-column: 1 / -1;
+}
+
+.transfer-pickers:only-child > [data-option="by"]:only-child:has(.transfer-by-domain) {
+  grid-template-columns: auto minmax(0, 1fr) fit-content(45%);
+}
+
+.transfer-pickers:only-child > [data-option="by"]:only-child :is(.source-table-quick-input, .transfer-by-domain) {
+  grid-area: auto;
 }
 
 .transfer-filter {

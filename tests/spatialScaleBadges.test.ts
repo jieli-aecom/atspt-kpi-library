@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { badges } from './transferBadges.ts';
 import { createBlankConfig, createBlankKpi } from '../src/configSchema.ts';
-import { areaTransferIssue, displayTransferCall } from '../src/linkTransfers.ts';
+import { areaTransferIssue, displayTransferCall, transferLengthSummary } from '../src/linkTransfers.ts';
 import { operatorById } from '../src/sourceLinkTransfers.ts';
 import { spatialScaleKeys } from '../src/types.ts';
 
@@ -18,7 +18,7 @@ const compiled = ts.transpileModule(`${component}\nSpatialScaleBadges;`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React }
 }).outputText;
 const SpatialScaleBadges = runInNewContext(compiled, {
-  ...badges, React, spatialScaleKeys, displayTransferCall, areaTransferIssue, operatorById,
+  ...badges, React, spatialScaleKeys, displayTransferCall, areaTransferIssue, operatorById, transferLengthSummary,
   InteractiveFormulaPreview: ({ item }: { item: { rightExpression: string } }) => React.createElement('math', null, item.rightExpression)
 });
 
@@ -53,6 +53,9 @@ test('a weighted display transfer shows the destination only while its selected 
     tag: '', formula: 'W_{Link} = 1', leftExpression: 'W_{Link}', rightExpression: '1', generalExplanation: '', terms: []
   }] }];
   assert.equal(text(), 'TDM Link to OSM Link via L2L Quality (weight W_{Link})');
+  kpi.displayTransfer.valueLengthProp = true;
+  kpi.displayTransfer.weightLengthProp = true;
+  assert.match(text(), /Length-Proportional Value · Length-Proportional-Weight/);
   kpi.spatialScales.taz = { ...kpi.spatialScales.taz, applicable: true, areaTransfer: {
     operator: 'L2Z_QUANTITY', weight: { type: 'equation', leftExpression: 'W_{Link}' }
   } };

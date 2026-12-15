@@ -99,7 +99,7 @@ import { NetworkBadge, TransferBadges, TransferTypeBadge } from './TransferBadge
 import { effectiveKpiSources, transferFieldDependencies } from './kpiSourceDependencies';
 import {
   areaTransferIssue, displayTransferCall, mapEquationWeight, mapTransferExpressions, reconcileLinkTransfers, resolveTransferInput,
-  sourceSpatialLabel, sourceTransferIssue, supportsAreaTransfer, withBasicLinkNetwork
+  sourceSpatialLabel, sourceTransferIssue, supportsAreaTransfer, transferLengthSummary, withBasicLinkNetwork
 } from './linkTransfers';
 import { linkConfigurationIssue } from './linkConfigurationIssue';
 import {
@@ -2274,8 +2274,10 @@ function SpatialScaleBadges({
     const fieldName = (ref: { dataSourceId: string; fieldId: string }) => config.dataSources
       .find(table => table.id === ref.dataSourceId)?.fields.find(field => field.id === ref.fieldId)?.name;
     const by = transfer.by?.map(fieldName).filter(Boolean).join(', ');
+    const length = transferLengthSummary(operator, transfer);
     return <><span className="scale-operator-label">{operator.group === 'L2L' && 'via '}<TransferBadges operator={operator} /></span>{weightLabel && <> (weight {weightLabel})</>}
       {transfer.targetWeights && <> · Target weights {fieldName(transfer.targetWeights)}</>}
+      {length && <> · {length}</>}
       {transfer.filter && <> · Filter <TransferFilterPreview filter={transfer.filter} parts={transferFilterParts(kpi, transfer.filter)} /></>}{by && <> · By {by}</>}</>;
   };
   const previewResult = (transfer?: AreaTransfer) => {
@@ -6854,7 +6856,7 @@ function KpiSourceGroupedSummary({
                         {source.scenarioSlot !== undefined ? <span className="source-summary-dimension-badge">{kpi.scenarioNames[source.scenarioSlot]}</span> : null}
                         {dimensionLabel ? <span className="source-summary-dimension-badge">by {dimensionLabel}</span> : null}
                       </span>
-                      {transfer && operator ? <span className="source-transfer-destination">
+                      {transfer && operator ? <span className="source-transfer-destination" title={transferLengthSummary(operator, transfer) || undefined}>
                         <TransferBadges operator={operator} />{' '}
                         <span>→ <NetworkBadge network={transfer.targetNetwork} /> {config.spatialScaleDefinitions.link.name}</span>
                       </span> : null}

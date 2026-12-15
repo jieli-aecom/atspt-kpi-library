@@ -324,6 +324,8 @@ function formatExcelTransfer(call: TransferCall, context: ExcelTransferContext, 
     args.push(`filter=${filter.expression} [${bindings.join(', ')}]`);
   }
   if (by) args.push(`by=${fieldName(tables, by)}`);
+  if (call.value_length_prop !== undefined) args.push(`value_length_prop=${call.value_length_prop}`);
+  if (call.weight_length_prop !== undefined) args.push(`weight_length_prop=${call.weight_length_prop}`);
   return `${transfer_type}_${call.operator.toUpperCase()}(${args.join(', ')})`;
 }
 

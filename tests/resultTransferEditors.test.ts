@@ -35,6 +35,20 @@ function elements(tree: any, result: any[] = []) {
   return result;
 }
 
+function lengthSettings(inputs: any[]) {
+  const settings = inputs.find(node => node.type.name === 'TransferLengthSettings');
+  if (!settings) return;
+  const details = settings.type(settings.props);
+  if (!details) return;
+  const nodes = elements(details);
+  return {
+    open: details.props.open,
+    summary: nodes.find(node => node.type === 'span')?.props.children,
+    radios: nodes.filter(node => node.props.type === 'radio').map(node => node.props),
+    checkbox: nodes.find(node => node.props.type === 'checkbox')?.props
+  };
+}
+
 function fixture() {
   const config = createBlankConfig();
   config.dataSources = linkNetworks.map(network => ({
@@ -64,11 +78,53 @@ function fixture() {
       editor, network: nodes.find(node => node.type === 'select'), input: nodes.find(node => node.type === 'input-picker'),
       operator: inputs.find(node => node.type === 'operator-picker'),
       toggle: (label: string) => inputs.find(node => node.props['aria-label'] === label).props.onClick(),
-      weight: inputs.find(node => node.props.label === 'Weight')
+      weight: inputs.find(node => node.props.label === 'Weight'), length: lengthSettings(inputs)
     };
   };
   return { config, kpi, render };
 }
+
+test('length settings start collapsed, use operator defaults, and reset independently of weight selection', () => {
+  const { kpi, render } = fixture();
+  const choose = (id: string) => render().operator.props.onChange(transfers.transferOperators.find(op => op.id === id));
+  const checked = () => render().length!.radios.map(radio => radio.checked);
+  choose('L2L_QUANTITY');
+  assert.ok(!render().length!.open);
+  assert.deepEqual(render().length!.radios.map(radio => radio['aria-label']), ['Length-Proportional Value', 'Length-Invariant-Value']);
+  assert.deepEqual(render().length!.radios.map(radio => Boolean(radio['aria-describedby'])), [true, false]);
+  assert.deepEqual(checked(), [true, false]);
+  render().length!.radios[1].onChange();
+  assert.equal(kpi.displayTransfer?.valueLengthProp, false);
+  assert.equal(render().length!.summary, 'Length-Invariant-Value');
+  render().toggle('Add weight');
+  render().weight.props.onPick({ type: 'equation', leftExpression: 'trips' });
+  assert.equal(render().length!.checkbox, undefined);
+  choose('L2L_QUALITY');
+  assert.equal(kpi.displayTransfer?.valueLengthProp, undefined);
+  assert.deepEqual(checked(), [false, true]);
+  assert.equal(render().length!.checkbox.checked, false);
+  render().length!.radios[0].onChange();
+  render().length!.checkbox.onChange({ currentTarget: { checked: true } });
+  assert.equal(render().length!.summary, 'Length-Proportional Value · Length-Proportional-Weight');
+  render().toggle('Remove weight');
+  assert.equal(kpi.displayTransfer?.weightLengthProp, undefined);
+  assert.equal(render().length!.summary, 'Length-Proportional Value');
+  render().length!.radios[1].onChange();
+  assert.equal(render().length!.summary, undefined);
+  assert.equal(kpi.displayTransfer?.valueLengthProp, undefined);
+  choose('L2L_RATE');
+  assert.equal(render().length, undefined);
+  render().toggle('Add weight');
+  assert.equal(render().length, undefined);
+  render().weight.props.onPick({ type: 'equation', leftExpression: 'trips' });
+  assert.equal(render().length!.radios.length, 0);
+  render().length!.checkbox.onChange({ currentTarget: { checked: true } });
+  choose('L2L_CATEGORY');
+  assert.equal(render().length!.checkbox.checked, true);
+  choose('L2L_COUNT');
+  assert.equal(render().length, undefined);
+  assert.equal(kpi.displayTransfer?.weightLengthProp, undefined);
+});
 
 for (const group of ['L2L', 'L2Z'] as const) {
   test(`${group} uses the basic network and retains named results and final expressions when a weight or operator changes`, () => {
@@ -88,6 +144,8 @@ for (const group of ['L2L', 'L2Z'] as const) {
     assert.deepEqual(Array.from(current().weight.props.options, (option: any) => option.name), ['trips', 'Rhino weight']);
     const rhinoWeight = { type: 'dataField' as const, dataSourceId: 'Rhino', fieldId: 'w' };
     current().weight.props.onPick(rhinoWeight);
+    assert.equal(current().length?.checkbox.checked, false);
+    assert.equal(current().length?.radios.length, area ? 0 : 2);
     assert.equal(selection()?.weight, rhinoWeight);
     assert.equal(selection()?.inputLatex, 'trips');
     assert.equal(selection()?.resultLatex, 'R_{Link}');
@@ -149,7 +207,7 @@ function pointFixture() {
     const condition = filter ? elements(filter.type(filter.props)) : [];
     const fieldPickers = condition.filter(node => node.props.label === 'Filter field');
     const aliases = condition.filter(node => node.props.onBlur);
-    return { picker: group && group.type(group.props).props, operator: inputs.find(node => node.type === 'operator-picker'),
+    return { picker: group && group.type(group.props).props, operator: inputs.find(node => node.type === 'operator-picker'), length: lengthSettings(inputs),
       toggle: (label: string) => inputs.find(node => node.props['aria-label'] === label).props.onClick(), fields: fieldPickers[0], alias: aliases[0], fieldPickers, aliases,
       add: condition.find(node => node.props['aria-label'] === 'Add filter field'),
       remove: condition.filter(node => node.props.className === 'mini-icon-button condition-remove-field'),
@@ -173,6 +231,7 @@ test('source options are hidden initially and compatible choices persist across 
   assert.equal(citation.transfer?.weight, null);
   select('P2L_QUANTITY');
   assert.equal(citation.transfer?.weight, null);
+  assert.equal(render().length, undefined);
   render().toggle('Add target weights');
   assert.equal(citation.transfer?.targetWeights, null);
   select('P2L_MAXIMUM');
@@ -256,4 +315,26 @@ test('a citation opens its transfer settings by default only when a transfer exi
   assert.equal(expanded(), true);
   delete citation.transfer;
   assert.equal(expanded(), false);
+});
+
+test('By shows the linked domain in the selection and choices, and follows domain changes', () => {
+  const { config, render } = pointFixture();
+  const field = config.dataSources[0].fields.find(field => field.id === 'severity')!;
+  field.enumId = 'severity-domain';
+  config.valueEnums = [{ id: field.enumId, name: 'Crash Severity', options: ['Fatal', 'Serious'] }];
+  render().toggle('Add by');
+  const { picker } = render();
+  assert.equal(picker.description, '');
+  assert.match(picker.options[0].detail, /Domain · Crash Severity/);
+  picker.onPick(picker.options[0]);
+  assert.equal(render().picker.selectionLabel, 'Severity');
+  assert.equal(render().picker.description, 'Domain · Crash Severity');
+  config.valueEnums[0].name = 'Injury Severity';
+  assert.equal(render().picker.description, 'Domain · Injury Severity');
+  config.valueEnums = [];
+  assert.equal(render().picker.description, 'Missing domain');
+  delete field.enumId;
+  assert.equal(render().picker.description, 'Custom domain');
+  render().toggle('Remove by');
+  assert.equal(render().picker, undefined);
 });

@@ -2,7 +2,7 @@ import {
   linkNetworks, spatialScaleKeys, type AreaTransfer, type SpatialScaleKey, type KpiDataFieldSource, type KpiMetric,
   type TransferField, type TransferFilter, type TransferSelection, type KpiPoolConfig, type LinkNetwork, type TransferOperatorId, type TransferWeight
 } from './types.js';
-import { operatorById, sourceTransferGroup, sourceTransferIssue, transferFilterIssue, transferOptionsIssue, type TransferGroup, type TransferOperator } from './sourceLinkTransfers.js';
+import { operatorById, sourceTransferGroup, sourceTransferIssue, transferFilterIssue, transferOptionsIssue, type TransferGroup, type TransferLengthFlags, type TransferOperator } from './sourceLinkTransfers.js';
 import { resolveTransferInput, transferInputIssue, type ResolvedTransferInput } from './transferInput.js';
 export {
   fieldKey, mapFilterIdentifiers, isLinkNetwork, isTransferOperatorId, sourceSpatialLabel, sourceTransferGroup, sourceTransferIssue, transferGroups, transferOperators,
@@ -40,15 +40,22 @@ export const resultTransferNetwork = (kpi: BasicNetworkSelection, transfer?: Are
   return !transfer?.sourceNetwork || transfer.sourceNetwork === kpi.linkNetwork ? kpi.linkNetwork : undefined;
 };
 
-/** A binding to a previous network cannot be reused. Keep authored equation text for reconfiguration. */
-function clearResultBinding<T extends AreaTransfer>(transfer: T): T {
+function clearOperatorSelection<T extends TransferSelection>(transfer: T): T {
   const next = { ...transfer };
-  delete next.sourceNetwork;
   delete next.operator;
   delete next.weight;
   delete next.targetWeights;
+  delete next.valueLengthProp;
+  delete next.weightLengthProp;
   delete next.filter;
   delete next.by;
+  return next;
+}
+
+/** A binding to a previous network cannot be reused. Keep authored equation text for reconfiguration. */
+function clearResultBinding<T extends AreaTransfer>(transfer: T): T {
+  const next = clearOperatorSelection(transfer);
+  delete next.sourceNetwork;
   return next;
 }
 
@@ -103,9 +110,35 @@ export const areaTransferIssue = (config: KpiPoolConfig, kpi: KpiMetric, scale: 
   return resultOptionsIssue(config, kpi, transfer, operator, scale);
 };
 
+/** Keep pre-v68 calls unchanged and never attach a length flag to a target share weight. */
+function transferLengthOverrides({ lengthDefaults }: TransferOperator, selection: TransferSelection): TransferLengthFlags {
+  const { valueLengthProp, weightLengthProp, weight } = selection;
+  const { value_length_prop: defaultValue, weight_length_prop: defaultWeight } = lengthDefaults;
+  const flags: TransferLengthFlags = {};
+  if (defaultValue !== undefined && typeof valueLengthProp === 'boolean' && valueLengthProp !== defaultValue) {
+    flags.value_length_prop = valueLengthProp;
+  }
+  if (weight && defaultWeight !== undefined && typeof weightLengthProp === 'boolean' && weightLengthProp !== defaultWeight) {
+    flags.weight_length_prop = weightLengthProp;
+  }
+  return flags;
+}
+
+export const lengthFlagLabels = {
+  proportional: 'Length-Proportional Value', invariant: 'Length-Invariant-Value', weight: 'Length-Proportional-Weight'
+};
+
+export function transferLengthSummary(operator: TransferOperator, transfer: TransferSelection) {
+  const flags = transferLengthOverrides(operator, transfer);
+  const labels = [];
+  if (flags.value_length_prop !== undefined) labels.push(flags.value_length_prop ? lengthFlagLabels.proportional : lengthFlagLabels.invariant);
+  if (flags.weight_length_prop) labels.push(lengthFlagLabels.weight);
+  return labels.join(' · ');
+}
+
 type TransferValue = TransferField | ResolvedTransferInput;
 /** A design-time binding. Layer, field and equation references are resolved at upload time. */
-export type TransferCall = {
+export type TransferCall = TransferLengthFlags & {
   transfer_type: TransferGroup;
   operator: TransferOperator['label'];
   target_layer: string;
@@ -119,10 +152,11 @@ export type TransferCall = {
 
 export function createTransferCall(
   operatorId: TransferOperatorId, target: string, source: string, value: TransferValue,
-  { weight, targetWeights, filter, by }: TransferSelection = {}
+  selection: TransferSelection = {}
 ): TransferCall | undefined {
   const operator = operatorById.get(operatorId);
   if (!operator || !target.trim() || !source.trim()) return;
+  const { weight, targetWeights, filter, by } = selection;
   if (weight === null || (weight && !operator.optionalParameters.includes('weight'))) return;
   if (targetWeights === null || (targetWeights && !operator.optionalParameters.includes('target_weights'))) return;
   if (filter && transferFilterIssue(filter)) return;
@@ -136,7 +170,7 @@ export function createTransferCall(
   return {
     transfer_type: operator.group, operator: operator.label, target_layer: target, source_layer: source, source: value,
     ...(weight && { weight }), ...(targetWeights && { target_weights: targetWeights }),
-    ...(filter && { filter }), ...(by && { by: by[0] })
+    ...(filter && { filter }), ...(by && { by: by[0] }), ...transferLengthOverrides(operator, selection)
   };
 }
 
@@ -171,16 +205,12 @@ export const areaTransferCall = (config: KpiPoolConfig, kpi: KpiMetric, scale: S
 function reconcileTransfer<T extends TransferSelection>(config: KpiPoolConfig, transfer: T, group: TransferGroup,
   kpi: KpiMetric, tableId?: string, scale?: SpatialScaleKey): T {
   const operator = transfer.operator && operatorById.get(transfer.operator);
-  const updated = { ...transfer };
   if (operator?.group !== group) {
-    if (!transfer.operator && !transfer.filter && transfer.weight === undefined && !transfer.by && transfer.targetWeights === undefined) return transfer;
-    delete updated.operator;
-    delete updated.weight;
-    delete updated.targetWeights;
-    delete updated.filter;
-    delete updated.by;
-    return updated;
+    if (!transfer.operator && !transfer.filter && transfer.weight === undefined && !transfer.by && transfer.targetWeights === undefined &&
+      transfer.valueLengthProp === undefined && transfer.weightLengthProp === undefined) return transfer;
+    return clearOperatorSelection(transfer);
   }
+  const updated = { ...transfer };
   const sourceField = (ref: TransferField) => config.dataSources.find(t => t.id === ref.dataSourceId &&
     (tableId ? t.id === tableId : t.linkNetwork === kpi.linkNetwork && sourceTransferGroup(config, t) === 'L2L'))
     ?.fields.find(f => f.id === ref.fieldId);
@@ -199,7 +229,11 @@ function reconcileTransfer<T extends TransferSelection>(config: KpiPoolConfig, t
       : { ...binding, field: { ...binding.field, fieldId: '' } }) };
   }
   if (by?.some(ref => ref.fieldId && !sourceField(ref))) updated.by = by.map(ref => sourceField(ref) ? ref : { ...ref, fieldId: '' });
-  return updated.weight === weight && updated.targetWeights === targetWeights && updated.filter === filter && updated.by === by ? transfer : updated;
+  const flags = transferLengthOverrides(operator, updated);
+  if (flags.value_length_prop === undefined) delete updated.valueLengthProp;
+  if (flags.weight_length_prop === undefined) delete updated.weightLengthProp;
+  return updated.weight === weight && updated.targetWeights === targetWeights && updated.filter === filter && updated.by === by &&
+    updated.valueLengthProp === transfer.valueLengthProp && updated.weightLengthProp === transfer.weightLengthProp ? transfer : updated;
 }
 
 function reconcileResultTransfer<T extends AreaTransfer>(config: KpiPoolConfig, kpi: KpiMetric, transfer: T, group: 'L2L' | 'L2Z', scale?: SpatialScaleKey): T {

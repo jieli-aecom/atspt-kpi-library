@@ -13,23 +13,36 @@ const statistics = {
   QUANTITY: 'Quantity', QUALITY: 'Quality', RATE: 'Rate', CATEGORY: 'Category',
   MINIMUM: 'Minimum', MAXIMUM: 'Maximum', COUNT: 'Count'
 } as const;
+export type TransferLengthFlags = { value_length_prop?: boolean; weight_length_prop?: boolean };
 export type TransferOperator = {
   id: TransferOperatorId;
   group: TransferGroup;
   label: typeof statistics[keyof typeof statistics];
   numericSource: boolean;
   parameters: string[];
-  optionalParameters: ('weight' | 'target_weights' | 'filter' | 'by')[];
+  optionalParameters: ('weight' | 'target_weights' | 'filter' | 'by' | keyof TransferLengthFlags)[];
+  lengthDefaults: TransferLengthFlags;
 };
 
 export const transferOperators: TransferOperator[] = (Object.keys(transferGroups) as TransferGroup[]).flatMap(group =>
-  Object.entries(statistics).filter(([stat]) => group !== 'P2L' || stat !== 'RATE').map(([stat, label]): TransferOperator => ({
-    id: `${group}_${stat}` as TransferOperatorId, group, label,
-    numericSource: label !== 'Category' && label !== 'Count',
-    parameters: ['target_layer', 'source_layer', 'source'],
-    optionalParameters: label === 'Quantity' ? ['weight', 'target_weights', 'filter', 'by']
-      : label === 'Minimum' || label === 'Maximum' ? ['filter', 'by'] : ['weight', 'filter', 'by']
-  }))
+  Object.entries(statistics).filter(([stat]) => group !== 'P2L' || stat !== 'RATE').map(([stat, label]): TransferOperator => {
+    const optionalParameters: TransferOperator['optionalParameters'] = label === 'Quantity' ? ['weight', 'target_weights', 'filter', 'by']
+      : label === 'Minimum' || label === 'Maximum' ? ['filter', 'by'] : ['weight', 'filter', 'by'];
+    const lengthDefaults: TransferLengthFlags = {};
+    if (group === 'L2L' && (label === 'Quantity' || label === 'Quality')) {
+      lengthDefaults.value_length_prop = label === 'Quantity';
+      optionalParameters.push('value_length_prop');
+    }
+    if (group !== 'P2L' && (label === 'Quality' || label === 'Rate' || label === 'Category')) {
+      lengthDefaults.weight_length_prop = false;
+      optionalParameters.push('weight_length_prop');
+    }
+    return {
+      id: `${group}_${stat}` as TransferOperatorId, group, label,
+      numericSource: label !== 'Category' && label !== 'Count',
+      parameters: ['target_layer', 'source_layer', 'source'], optionalParameters, lengthDefaults
+    };
+  })
 );
 export const operatorById = new Map(transferOperators.map(operator => [operator.id, operator]));
 export const isLinkNetwork = (value: unknown): value is LinkNetwork => linkNetworks.some(network => network === value);
