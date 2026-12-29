@@ -77,6 +77,20 @@ test('both transfer weights count as table sources in readiness, support, filter
   assert.equal(buildTableSchemaJsonExport(config).PreprocessedConstants.observations.LinkNetwork, 'TMC');
 });
 
+test('turning off target sharing suspends the stored share field as a dependency', () => {
+  const { config, kpi } = fixture();
+  config.dataSources.push({ id: 'zones', name: 'Zones', spatialUnit: 'TAZ', fieldGroups: [], fields: [field('share', 'Unavailable')] });
+  const share = weight('zones', 'share');
+  const area = kpi.spatialScales.taz;
+  area.applicable = true;
+  area.areaTransfer = { operator: 'L2Z_COUNT', targetSharing: false, targetWeights: share };
+  assert.deepEqual(traceKpiSupport(config, share), []);
+  assert.equal(sourceStatus(config, kpi), 'Stand-In');
+  delete area.areaTransfer.targetSharing;
+  assert.ok(traceKpiSupport(config, share)[0].direct);
+  assert.equal(sourceStatus(config, kpi), 'Unavailable');
+});
+
 test('schema 68 upgrades preserve weights, and both weight roles survive reload, JSON and Excel', () => {
   const { config, kpi } = fixture();
   const original = { targetNetwork: 'TDM' as const, operator: 'L2L_QUANTITY' as const, valueLengthProp: false,
@@ -161,12 +175,12 @@ test('weights shared with explicit sources count once and equation weights add n
 test('moving a value or its weight preserves bindings between compatible tables', () => {
   const { config } = fixture();
   assert.equal(moveTableField(config, 'observations', 'speed', 'other-model').moved, false);
-  assert.deepEqual(separatedTransferFields(config, 'model', 'travel'), { grouping: 0, conditions: 0 });
+  assert.deepEqual(separatedTransferFields(config, 'model', 'travel'), { grouping: 0, conditions: 0, pointHints: 0 });
   const movedDisplay = moveTableField(config, 'model', 'travel', 'other-model');
   assert.equal(movedDisplay.moved, true);
   assert.deepEqual(movedDisplay.config.kpis[0].displayTransfer?.weight, weight('other-model', 'travel'));
   for (const id of ['speed', 'count']) {
-    assert.deepEqual(separatedTransferFields(config, 'observations', id), { grouping: 0, conditions: 0 });
+    assert.deepEqual(separatedTransferFields(config, 'observations', id), { grouping: 0, conditions: 0, pointHints: 0 });
     const result = moveTableField(config, 'observations', id, 'other-observations');
     assert.equal(result.moved, true);
     const source = result.config.kpis[0].sources[0] as KpiDataFieldSource;
@@ -203,7 +217,7 @@ test('Excel and JSON export all chosen arguments and dependencies on sources and
   const [source, ...deps] = buildSystematicJsonExport(config, [kpi]).KPIs[0].Source;
   assert.equal(source.type, 'dataField');
   assert.deepEqual(source.transfer?.call, {
-    transfer_type: 'P2L', operator: 'Count', target_layer: 'OSM', source_layer: 'events', source: weight('events', 'event'),
+    transfer_type: 'P2L', operator: 'Count', target_layer: 'OSM', source_layer: 'events',
     weight: weight('events', 'injuries'), filter, by: by[0]
   });
   assert.deepEqual(source.transfer?.resultDimensions?.map(dim => [dim.id, dim.options]), [['mode', ['Car', 'Bus']]]);
@@ -214,7 +228,7 @@ test('Excel and JSON export all chosen arguments and dependencies on sources and
     type: 'source', kpiId: kpi.id, sourceId: citation.id, latex: 'n_{mode}', variant: 'conflated'
   });
   assert.equal(cellText(await conflationSheet(config, ['sourceConflations']), 'A4').replaceAll('&apos;', "'"),
-    "P2L_COUNT(target_layer=OSM, source_layer=Events, source=Events.event, weight=Events.injuries, filter=i = 1 AND m = 'Car' [i = Events.injuries, m = Events.mode], by=Events.mode)");
+    "P2L_COUNT(target_layer=OSM, source_layer=Events, weight=Events.injuries, filter=i = 1 AND m = 'Car' [i = Events.injuries, m = Events.mode], by=Events.mode)");
 
   config.dataSources[1].fields.push(domain);
   const binding = weight('model', 'mode');
@@ -232,6 +246,39 @@ test('Excel and JSON export all chosen arguments and dependencies on sources and
     assert.deepEqual(transfer?.filter?.fields[0].field, weight('other-model', 'mode'));
   }
   assert.equal(cellText(await conflationSheet(moved, ['displayConflation']), 'A4').split('by=other-model.mode').length, 3);
+});
+
+test('point upload bindings and zone settings reach the JSON and Excel plans, without a Count value', async () => {
+  const { config, kpi } = fixture();
+  config.dataSources.push({ id: 'points', name: 'Crashes', spatialUnit: 'Point', fieldGroups: [],
+    fields: [field('n'), field('bearing'), { ...field('road'), dataType: 'text' }] });
+  const pointHints = { highway: weight('points', 'road'), heading: weight('points', 'bearing') };
+  const source: KpiDataFieldSource = { id: 'n', ...weight('points', 'n'), latex: 'n',
+    transfer: { operator: 'P2L_COUNT', targetNetwork: 'TDM', pointHints } };
+  kpi.sources = [source];
+  config.dataSources[1].fields[0].sources = [source];
+  kpi.spatialScales.subRegion = { ...kpi.spatialScales.subRegion, applicable: true,
+    areaTransfer: { operator: 'L2Z_COUNT', targetSharing: false, targetZoneType: 'commissioner_precinct' } };
+  const report = buildSystematicJsonExport(config, [kpi]);
+  const definitions = report['Domain Definitions'];
+  assert.equal(definitions['L3 Layer Names'].TMC, 'INRIX');
+  assert.equal(definitions['L3 Layer Names'].Rhino, 'RHINO');
+  assert.equal(definitions['L3 Layer Names'].corridor, 'Corridor Tags');
+  assert.deepEqual(definitions['L3 Targets'].Point, ['TDM', 'OSM']);
+  assert.ok(definitions['L3 Targets'].TDM.includes('Rhino'));
+  assert.deepEqual(definitions['Sub-Region Types'], ['county', 'city', 'commissioner_precinct', 'unincorporated']);
+  assert.equal(definitions['Point Matching Fields'].heading.type, 'number');
+  const primary = report.KPIs[0].Source[0];
+  const processing = report['Data Sources'][1].fields[0].sources![0];
+  for (const item of [primary, processing]) {
+    assert.equal(item.type, 'dataField');
+    assert.deepEqual(item.transfer?.call, {
+      transfer_type: 'P2L', operator: 'Count', target_layer: 'TDM', source_layer: 'points', point_columns: pointHints
+    });
+  }
+  const sheet = await conflationSheet(config, ['sourceConflations', 'displayConflation']);
+  assert.equal(cellText(sheet, 'A4'), 'P2L_COUNT(target_layer=TDM, source_layer=Crashes, point_columns=[highway=Crashes.road, heading=Crashes.bearing])');
+  assert.ok(cellText(sheet, 'B4').endsWith('L2Z_COUNT(target_layer=Sub-Region, source_layer=TDM, target_zone_type=commissioner_precinct, target_sharing=false)'));
 });
 
 test('optional Excel columns export named P2L and L2L arguments for each source citation and scenario', async () => {
@@ -262,7 +309,7 @@ test('optional Excel columns export named P2L and L2L arguments for each source 
   }
   assert.ok(lines[0].endsWith('v_{0} (TMC Link) → v_{\\mathrm{TDM}, 0} (TDM Link)'));
   assert.ok(lines[1].endsWith('v_{1} (TMC Link) → u_{1} (TDM Link)'));
-  assert.equal(lines[2], 'P2L_COUNT(target_layer=Rhino, source_layer=Count stations, source=Count stations.volume)');
+  assert.equal(lines[2], 'P2L_COUNT(target_layer=Rhino, source_layer=Count stations)');
   const [exported] = buildSystematicJsonExport(config, [kpi]).KPIs;
   const [before, after, points] = exported.Source;
   assert.equal(before.type, 'dataField');
@@ -276,7 +323,7 @@ test('optional Excel columns export named P2L and L2L arguments for each source 
   });
   assert.equal(points.transfer?.symbols, undefined);
   assert.deepEqual(points.transfer?.call, {
-    transfer_type: 'P2L', operator: 'Count', target_layer: 'Rhino', source_layer: 'sensors', source: weight('sensors', 'volume')
+    transfer_type: 'P2L', operator: 'Count', target_layer: 'Rhino', source_layer: 'sensors'
   });
   assert.equal(cellText(sheet, 'C4'), 'L2L_RATE(target_layer=OSM, source_layer=TDM, source=Calculated KPI (Network speed), weight=Travel Model.travel)');
   for (const [key, label] of [['sourceConflations', 'Source Conflations'], ['displayConflation', 'Display Conflation']] as const) {

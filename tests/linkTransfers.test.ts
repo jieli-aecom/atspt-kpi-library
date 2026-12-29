@@ -53,7 +53,13 @@ test('all 20 operators support Filter and By, with Rate limited to lines and sha
       const weightFlag = ['L2L_QUALITY', 'L2L_RATE', 'L2L_CATEGORY', 'L2Z_QUALITY', 'L2Z_RATE', 'L2Z_CATEGORY'].includes(op.id);
       if (valueFlag) optional.push('value_length_prop');
       if (weightFlag) optional.push('weight_length_prop');
+      const sharing = op.id === 'L2Z_QUANTITY' || op.id === 'L2Z_COUNT';
+      if (sharing) optional.push('target_sharing');
       assert.deepEqual(op.optionalParameters, optional);
+      assert.equal(op.targetSharingDefault, sharing ? true : undefined);
+      assert.deepEqual(op.optionalPointColumns, group === 'P2L' ? ['highway', 'road_part', 'street_name', 'heading'] : undefined);
+      assert.equal(op.source, op.label === 'Count' ? null : op.label === 'Category' ? 'any' : op.label === 'Rate' ? 'nonnegative' : 'numeric');
+      assert.equal(op.parameters.includes('source'), op.label !== 'Count');
       assert.deepEqual(op.lengthDefaults, {
         ...(valueFlag && { value_length_prop: op.id === 'L2L_QUANTITY' }),
         ...(weightFlag && { weight_length_prop: false })
@@ -67,7 +73,11 @@ test('all 20 operators support Filter and By, with Rate limited to lines and sha
       assert.equal(!!createTransferCall(op.id, target, source, value, { weight, targetWeights }), optional.includes('target_weights'));
       const by = ref('points', 'group');
       const filter = predicate('points');
-      const base = { transfer_type: group, operator: op.label, source_layer: source, target_layer: target, source: value };
+      const base = { transfer_type: group, operator: op.label, source_layer: source, target_layer: target,
+        ...(op.label !== 'Count' && { source: value }) };
+      assert.deepEqual(createTransferCall(op.id, target, source), op.label === 'Count' ? base : undefined);
+      assert.deepEqual(createTransferCall(op.id, target, source, value, { targetSharing: false }),
+        sharing ? { ...base, target_sharing: false } : undefined);
       assert.deepEqual(createTransferCall(op.id, target, source, value), base);
       assert.deepEqual(createTransferCall(op.id, target, source, value, { filter }), { ...base, filter });
       assert.deepEqual(createTransferCall(op.id, target, source, value, { by: [by] }), { ...base, by });
@@ -83,6 +93,95 @@ test('all 20 operators support Filter and By, with Rate limited to lines and sha
       assert.equal(createTransferCall(op.id, target, source, value, { by: [ref('other', 'v')] }), undefined);
     }
   }
+});
+
+test('all P2L operators bind matching columns on the cited point table and flag broken matches for review', () => {
+  const { config, kpi, value } = fixture();
+  const point = config.dataSources[1];
+  point.fields.push({ ...field('route'), dataType: 'text' }, { ...field('part'), dataType: 'enum' }, { ...field('street'), dataType: 'text' });
+  const pointHints = {
+    highway: ref(point.id, 'route'), road_part: ref(point.id, 'part'), street_name: ref(point.id, 'street'), heading: ref(point.id, 'w')
+  };
+  const source = citation(point, { targetNetwork: 'OSM', pointHints });
+  kpi.sources = [source];
+  for (const op of transferOperators.filter(op => op.group === 'P2L')) {
+    source.transfer!.operator = op.id;
+    assert.equal(sourceTransferIssue(config, source), undefined);
+    assert.deepEqual(sourceTransferCall(config, source)?.point_columns, pointHints);
+  }
+  for (const bad of [null, ref(value.id, 'w'), ref(point.id, 'route'), ref(point.id, 'missing')]) {
+    source.transfer!.pointHints = { ...pointHints, heading: bad };
+    assert.match(sourceTransferIssue(config, source)!, /numeric.*Heading/);
+    assert.equal(sourceTransferCall(config, source), undefined);
+    const fixed = reconcileLinkTransfers(config);
+    const repaired = fixed.kpis[0].sources[0] as KpiDataFieldSource;
+    assert.deepEqual(repaired.transfer?.pointHints, { ...pointHints, heading: null });
+    assert.match(linkConfigurationIssue(fixed)!, /Heading/);
+    assert.equal(reconcileLinkTransfers(fixed), fixed);
+  }
+  source.transfer!.pointHints = { road_part: ref(point.id, 'v') };
+  assert.match(sourceTransferIssue(config, source)!, /text or domain.*Road part/);
+  value.fields[0].sources = [source];
+  assert.match(linkConfigurationIssue(config)!, /Field.*Road part/);
+  assert.equal(createTransferCall('L2L_COUNT', 'TDM', 'Rhino', ref(value.id, 'v'), { pointHints }), undefined);
+  assert.equal(createTransferCall('P2L_COUNT', 'TDM', 'other', undefined, { pointHints }), undefined);
+  for (const option of [{ targetSharing: false }, { targetZoneType: 'city' as const }]) {
+    const wrongGroup = citation(point, { targetNetwork: 'OSM', operator: 'P2L_COUNT', ...option });
+    assert.ok(sourceTransferIssue(config, wrongGroup));
+    assert.equal(sourceTransferCall(config, wrongGroup), undefined);
+  }
+});
+
+test('Count ignores saved transfer inputs and preserves them for a later operator change', () => {
+  const { config, kpi } = fixture();
+  kpi.displayTransfer = { operator: 'L2L_COUNT', targetNetwork: 'OSM', inputLatex: 'old' };
+  kpi.spatialScales.taz = { ...kpi.spatialScales.taz, applicable: true, areaTransfer: { operator: 'L2Z_COUNT', inputLatex: 'old' } };
+  const saved = repairConfig(prepareForExport(config)).config;
+  const metric = saved.kpis[0];
+  assert.equal(linkConfigurationIssue(saved), undefined);
+  for (const call of [displayTransferCall(saved, metric), areaTransferCall(saved, metric, 'taz')]) {
+    assert.ok(call && !('source' in call));
+  }
+  assert.equal(metric.displayTransfer?.inputLatex, 'old');
+  metric.displayTransfer!.operator = 'L2L_RATE';
+  assert.match(displayTransferIssue(saved, metric)!, /transfer input/);
+});
+
+test('zone type and sharing overrides respect the target, default sharing and OSM corridor restrictions', () => {
+  const { config, kpi } = fixture();
+  kpi.linkNetwork = 'OSM';
+  config.dataSources.push(table('counties', 'Sub-Region'), table('roads', 'Corridor'));
+  const targetWeights = ref('counties', 'v');
+  const zone = kpi.spatialScales.subRegion;
+  zone.applicable = true;
+  zone.areaTransfer = { operator: 'L2Z_COUNT', targetWeights, targetSharing: false, targetZoneType: 'city' };
+  assert.deepEqual(areaTransferCall(config, kpi, 'subRegion'), {
+    transfer_type: 'L2Z', operator: 'Count', source_layer: 'OSM', target_layer: 'subRegion', target_zone_type: 'city', target_sharing: false
+  });
+  zone.areaTransfer.targetZoneType = 'county';
+  zone.areaTransfer.targetSharing = true;
+  const normalized = reconcileLinkTransfers(config).kpis[0].spatialScales.subRegion.areaTransfer;
+  assert.deepEqual(normalized, { operator: 'L2Z_COUNT', targetWeights });
+  const corridor = kpi.spatialScales.corridor;
+  corridor.applicable = true;
+  corridor.areaTransfer = { operator: 'L2Z_QUANTITY', targetWeights: ref('roads', 'v') };
+  kpi.name = 'Road distance';
+  for (const status of [kpi.status, 'invalid']) {
+    const migrated = repairConfig({ ...config, schemaVersion: 69, kpis: [{ ...kpi, status }] });
+    assert.deepEqual(migrated.config.kpis[0].spatialScales.corridor.areaTransfer, corridor.areaTransfer);
+    assert.ok(migrated.warnings.some(warning => /Road distance.*Corridor.*default sharing/.test(warning)));
+    assert.match(linkConfigurationIssue(migrated.config)!, /default sharing/);
+    assert.deepEqual(repairConfig(migrated.config).warnings, []);
+  }
+  assert.equal(areaTransferCall(config, kpi, 'corridor'), undefined);
+  delete corridor.areaTransfer.targetWeights;
+  corridor.areaTransfer.targetSharing = false;
+  assert.match(areaTransferIssue(config, kpi, 'corridor')!, /default sharing/);
+  delete corridor.areaTransfer.targetSharing;
+  assert.ok(areaTransferCall(config, kpi, 'corridor'));
+  corridor.areaTransfer.targetZoneType = 'city';
+  assert.match(areaTransferIssue(config, kpi, 'corridor')!, /Sub-Regions/);
+  assert.deepEqual(reconcileLinkTransfers(config).kpis[0].spatialScales.corridor.areaTransfer, { operator: 'L2Z_QUANTITY' });
 });
 
 test('schema 67 inherits length defaults and both import paths preserve overrides for source, display and area', () => {

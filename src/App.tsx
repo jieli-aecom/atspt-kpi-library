@@ -94,7 +94,7 @@ import { AreaTransferEditor, DisplayTransferEditor, SourceTransferEditor, Transf
 import { FloatingOptionList } from './FloatingOptionList';
 import { citationFormulaOptions, kpiSymbolReplacer, sourceTransferSymbols, updateSourceTransfer } from './sourceTransferSymbols';
 import { groupedTransferNotation, groupLabelLatex, sourceTransferDimensions } from './transferGrouping';
-import { operatorById, sourceSpatialUnit } from './sourceLinkTransfers';
+import { operatorById, pointHintDefinitions, sourceSpatialUnit } from './sourceLinkTransfers';
 import { NetworkBadge, TransferBadges, TransferTypeBadge } from './TransferBadges';
 import { effectiveKpiSources, transferFieldDependencies } from './kpiSourceDependencies';
 import {
@@ -153,6 +153,7 @@ import {
   type KpiUserGroupUseCase,
   spatialScaleKeys,
   linkNetworks,
+  pointHintKeys,
   type LinkNetwork,
   type LinkTransfer,
   type AreaTransfer,
@@ -2276,7 +2277,8 @@ function SpatialScaleBadges({
     const by = transfer.by?.map(fieldName).filter(Boolean).join(', ');
     const length = transferLengthSummary(operator, transfer);
     return <><span className="scale-operator-label">{operator.group === 'L2L' && 'via '}<TransferBadges operator={operator} /></span>{weightLabel && <> ({operator.optionalParameters.includes('target_weights') ? 'contribution weight' : 'weight'} {weightLabel})</>}
-      {transfer.targetWeights && <> · Share weight {fieldName(transfer.targetWeights)}</>}
+      {transfer.targetZoneType && <> · {transfer.targetZoneType.replace(/_/g, ' ')}</>}
+      {transfer.targetSharing === false ? <> · Independent zones</> : transfer.targetWeights && <> · Share weight {fieldName(transfer.targetWeights)}</>}
       {length && <> · {length}</>}
       {transfer.filter && <> · Filter <TransferFilterPreview filter={transfer.filter} parts={transferFilterParts(kpi, transfer.filter)} /></>}{by && <> · By {by}</>}</>;
   };
@@ -3660,6 +3662,13 @@ const sourceItemTooltip = (config: KpiPoolConfig, item: KpiSourceItem) => {
   const source = config.dataSources.find((entry) => entry.id === item.dataSourceId);
   const field = source?.fields.find((entry) => entry.id === item.fieldId);
   const symbols = sourceTransferSymbols(config, item);
+  const pointHints = item.transfer?.pointHints;
+  const matches = pointHints ? pointHintKeys.flatMap(key => {
+    const ref = pointHints[key];
+    if (ref === undefined) return [];
+    const hint = source?.fields.find(entry => entry.id === ref?.fieldId);
+    return [`${pointHintDefinitions[key].label} = ${hint?.name || 'Choose field'}`];
+  }) : [];
   const condition = item.transfer?.filter;
   const counted = item.transfer?.operator?.endsWith('_COUNT');
   const conditionBindings = condition?.fields.map(binding => {
@@ -3669,6 +3678,7 @@ const sourceItemTooltip = (config: KpiPoolConfig, item: KpiSourceItem) => {
   const details = [
     ...(symbols ? [`Original · ${symbols.original.network} Link · ${symbols.original.latex}`, `Conflated · ${symbols.conflated.network} Link · ${symbols.conflated.latex}`] : []),
     condition?.expression && conditionBindings ? `Filter ${condition.expression} (${conditionBindings})` : '',
+    matches.length ? `Point matching · ${matches.join(', ')}` : '',
     sourceFieldDomainSummary(fieldDomain),
     counted ? 'Type: Count' : field ? `Type: ${dataSourceFieldTypeLabels[field.dataType]}` : '',
     field?.meaning.trim(),
@@ -6739,7 +6749,8 @@ function DataSourceHeader({
                 : <span className="data-source-field-move-empty">No other table has the same spatial unit.</span>}
             {separated.grouping > 0 && <small className="data-source-field-move-note">Reselect the grouping field for {separated.grouping === 1 ? 'one transfer' : `${separated.grouping} transfers`}.</small>}
             {separated.conditions > 0 && <small className="data-source-field-move-note">Reconnect the affected fields in {separated.conditions === 1 ? 'one transfer filter' : `${separated.conditions} transfer filters`} after this move.</small>}
-            {!separated.grouping && !separated.conditions && <small className="data-source-field-move-note">{citedCount
+            {separated.pointHints > 0 && <small className="data-source-field-move-note">Reselect the point matching fields for {separated.pointHints === 1 ? 'one transfer' : `${separated.pointHints} transfers`} after this move.</small>}
+            {!separated.grouping && !separated.conditions && !separated.pointHints && <small className="data-source-field-move-note">{citedCount
               ? `${citedCount} KPI source ${citedCount === 1 ? 'reference' : 'references'} will follow this field. LaTeX and formulas stay unchanged.`
               : 'The field will be appended to the selected table.'}</small>}
           </div>,
@@ -6853,6 +6864,7 @@ function KpiSourceGroupedSummary({
                         {source.isTransferWeight ? <span className="source-summary-dimension-badge">Weight</span> : null}
                         {source.isTransferBy ? <span className="source-summary-dimension-badge">By</span> : null}
                         {source.isTransferFilter ? <span className="source-summary-dimension-badge">Filter</span> : null}
+                        {source.isTransferPointHint ? <span className="source-summary-dimension-badge">Match</span> : null}
                         <SourceStatusBadge status={fieldStatus(field)} compact /><FieldFlags field={field} compact />
                         {source.scenarioSlot !== undefined ? <span className="source-summary-dimension-badge">{kpi.scenarioNames[source.scenarioSlot]}</span> : null}
                         {dimensionLabel ? <span className="source-summary-dimension-badge">by {dimensionLabel}</span> : null}
@@ -7679,12 +7691,13 @@ function KpiSourceEditor({
                     <div className="selected-source-group-heading"><Table2 size={13} aria-hidden="true" /><GroupedDataSourceDisplay config={config} source={dataSource} /></div>
                     {items.map(({ source, field }) => {
                       const dimensionLabel = sourceDimensionLabel(config, source);
-                      if (source.isTransferWeight || source.isTransferBy || source.isTransferFilter) return <button key={source.id} type="button" className="transfer-weight-row"
+                      if (source.isTransferWeight || source.isTransferBy || source.isTransferFilter || source.isTransferPointHint) return <button key={source.id} type="button" className="transfer-weight-row"
                         title="View table field" onClick={() => editSelectedSource(source)}>
                         <span>{dimensionedSourceLabel(field.name, dimensionLabel)}</span>
                         {source.isTransferWeight && <span className="source-summary-dimension-badge">Weight</span>}
                         {source.isTransferBy && <span className="source-summary-dimension-badge">By</span>}
-                        {source.isTransferFilter && <span className="source-summary-dimension-badge">Filter</span>}<Eye size={12} />
+                        {source.isTransferFilter && <span className="source-summary-dimension-badge">Filter</span>}
+                        {source.isTransferPointHint && <span className="source-summary-dimension-badge">Match</span>}<Eye size={12} />
                       </button>;
                       return renderSelectedSourceRow(source, dimensionedSourceLabel(field.name, dimensionLabel));
                     })}
@@ -8764,7 +8777,7 @@ const unusedKpiSourceIds = (config: KpiPoolConfig, kpi: KpiMetric): Set<string> 
     }
   }
   for (const transfer of resultTransfers) {
-    if (!transfer?.inputLatex) continue;
+    if (!transfer?.inputLatex || transfer.operator?.endsWith('_COUNT')) continue;
     const input = resolveTransferInput(config, kpi, transfer.inputLatex);
     if (input?.type === 'source') transferSources.add(input.sourceId);
   }

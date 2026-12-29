@@ -11,7 +11,8 @@ export function TransferTypeBadge({ group }: { group: TransferGroup }) {
 }
 
 export const operatorDescriptions: Partial<Record<TransferOperator['label'], string>> = {
-  Quantity: 'Sum', Quality: 'Arithmetic mean', Rate: 'Harmonic mean of positive values', Category: 'Mode'
+  Quantity: 'Sum', Quality: 'Arithmetic mean', Rate: 'Harmonic mean of nonnegative values', Category: 'Mode',
+  Count: 'Sum of record shares, possibly fractional'
 };
 
 const symbols: Record<TransferOperator['label'], string> = {

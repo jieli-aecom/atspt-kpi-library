@@ -10,11 +10,12 @@ import { NetworkBadge, TransferBadges } from './TransferBadges';
 import { TransferOperatorPicker } from './TransferOperatorPicker';
 import { TransferInputPicker } from './TransferInputPicker';
 import {
-  areaTransferIssue, displayTransferIssue, fieldKey, lengthFlagLabels, mapFilterIdentifiers, matchesWeightLayer, sourceTransferGroup,
+  areaTransferIssue, displayTransferIssue, fieldKey, l3Targets, lengthFlagLabels, mapFilterIdentifiers, matchesPointHint, matchesWeightLayer,
+  pointHintDefinitions, requiresDefaultSharing, sourceTransferGroup,
   sourceTransferIssue, supportsAreaTransfer, transferLengthSummary, transferOperators, transferWeightLayers,
   type TransferGroup, type TransferOperator, type WeightLayer
 } from './linkTransfers';
-import { linkNetworks, type AreaTransfer, type TransferFilter, type TransferFilterField, type TransferSelection, type TransferField, type DataSource, type DataSourceField, type KpiDataFieldSource, type KpiMetric, type KpiPoolConfig, type LinkTransfer, type ResultLinkTransfer, type SpatialScaleKey, type TransferWeight } from './types';
+import { linkNetworks, targetZoneTypes, type AreaTransfer, type TransferFilter, type TransferFilterField, type TransferSelection, type TransferField, type DataSource, type DataSourceField, type KpiDataFieldSource, type KpiMetric, type KpiPoolConfig, type LinkTransfer, type PointHintKey, type ResultLinkTransfer, type SpatialScaleKey, type TransferWeight } from './types';
 import './linkTransferEditors.css';
 
 type WeightOption = { weight: TransferWeight; name: string; detail: string };
@@ -360,11 +361,11 @@ function TransferLengthSettings({ operator, transfer, onChange }: {
     else next[key] = value;
     onChange(next);
   };
-  return <details className="transfer-length">
+  return <details className="transfer-settings">
     <summary><ChevronRight size={12} aria-hidden="true" />Length settings
       {summary && <span>{summary}</span>}
     </summary>
-    <div className="transfer-length-options">
+    <div className="transfer-settings-options">
       {defaultValue !== undefined && <div role="radiogroup" aria-label="Source value">
         {[true, false].map(proportional => {
           const label = proportional ? lengthFlagLabels.proportional : lengthFlagLabels.invariant;
@@ -386,7 +387,47 @@ function TransferLengthSettings({ operator, transfer, onChange }: {
   </details>;
 }
 
-function OperatorControls({ group, transfer, onChange, tables, layers, source, config, kpi }: {
+function PointMatchingFields({ columns, table, transfer, onChange }: {
+  columns: readonly PointHintKey[];
+  table: DataSource;
+  transfer: TransferSelection;
+  onChange: (selection: TransferSelection) => void;
+}) {
+  const selected = columns.filter(key => transfer.pointHints?.[key] !== undefined);
+  return <details className="transfer-settings">
+    <summary><ChevronRight size={12} aria-hidden="true" />Point matching fields
+      {!!selected.length && <span>{selected.map(key => pointHintDefinitions[key].label).join(' · ')}</span>}
+    </summary>
+    <div className="transfer-matching-fields">
+      {columns.map(key => {
+        const { label, description, type } = pointHintDefinitions[key];
+        const fields = table.fields.filter(field => matchesPointHint(key, field));
+        const ref = transfer.pointHints?.[key];
+        const missing = ref !== undefined && (!ref || ref.dataSourceId !== table.id || !fields.some(field => field.id === ref.fieldId));
+        return <label key={key} className="link-transfer-field">
+          <span>{label}</span>
+          <select aria-label={`${label} matching field`} aria-invalid={missing} value={missing ? 'missing' : ref ? `field:${ref.fieldId}` : ''}
+            onChange={event => {
+              const fieldId = event.currentTarget.value.slice('field:'.length);
+              const pointHints = { ...transfer.pointHints };
+              if (fieldId) pointHints[key] = { type: 'dataField', dataSourceId: table.id, fieldId };
+              else delete pointHints[key];
+              const next: TransferSelection = { ...transfer, pointHints };
+              if (!Object.keys(pointHints).length) delete next.pointHints;
+              onChange(next);
+            }}>
+            {missing && <option value="missing" disabled>Choose a replacement…</option>}
+            <option value="">None</option>
+            {fields.map(field => <option key={field.id} value={`field:${field.id}`}>{field.name || field.id}</option>)}
+          </select>
+          <small>{fields.length ? description : type === 'number' ? 'No numeric fields' : 'No text or domain fields'}</small>
+        </label>;
+      })}
+    </div>
+  </details>;
+}
+
+function OperatorControls({ group, transfer, onChange, tables, layers, source, config, kpi, defaultSharingOnly }: {
   kpi: KpiMetric;
   group: TransferGroup;
   config: KpiPoolConfig;
@@ -395,10 +436,12 @@ function OperatorControls({ group, transfer, onChange, tables, layers, source, c
   tables: DataSource[];
   layers: ReturnType<typeof transferWeightLayers>;
   source?: KpiDataFieldSource;
+  defaultSharingOnly?: boolean;
 }) {
   const numericSource = !source || tables[0].fields.find(field => field.id === source.fieldId)?.dataType === 'number';
   const selected = transferOperators.find(entry => entry.group === group && entry.id === transfer.operator);
-  const { weight, targetWeights, by, filter } = transfer;
+  const { weight, by, filter } = transfer;
+  const targetWeights = transfer.targetSharing === false ? undefined : transfer.targetWeights;
   const hasShare = selected?.optionalParameters.includes('target_weights');
   const weightLabel = hasShare ? 'Contribution weight' : 'Weight';
   const hasPickers = weight !== undefined || targetWeights !== undefined || by !== undefined;
@@ -425,6 +468,8 @@ function OperatorControls({ group, transfer, onChange, tables, layers, source, c
       const next = { ...transfer, operator: operator.id };
       if (!operator.optionalParameters.includes('weight')) delete next.weight;
       if (!operator.optionalParameters.includes('target_weights')) delete next.targetWeights;
+      if (!operator.optionalParameters.includes('target_sharing')) delete next.targetSharing;
+      if (!operator.optionalPointColumns) delete next.pointHints;
       if (operator.id !== selected?.id) delete next.valueLengthProp;
       if (!operator.optionalParameters.includes('weight_length_prop')) delete next.weightLengthProp;
       onChange(next);
@@ -432,7 +477,9 @@ function OperatorControls({ group, transfer, onChange, tables, layers, source, c
     {selected && <div className="transfer-options" role="group" aria-label="Optional arguments">
       {option('filter', 'Filter')}
       {selected.optionalParameters.includes('weight') && option('weight', weightLabel, 'Controls how much each source contributes.')}
-      {hasShare && option('targetWeights', 'Share weight', 'Splits contributions across overlapping targets using positive target values.')}
+      {hasShare && transfer.targetSharing !== false && (!defaultSharingOnly || targetWeights !== undefined) &&
+        option('targetWeights', 'Share weight', group === 'P2L' ? 'Combines positive target weights with the directional snap weights for each point.'
+          : 'Splits contributions across overlapping targets using positive target values.')}
       {option('by', 'By')}
     </div>}
     {(hasPickers || filter) && <div className="transfer-arguments">
@@ -452,6 +499,21 @@ function OperatorControls({ group, transfer, onChange, tables, layers, source, c
         {by && <ByPicker config={config} tables={tables} by={by} onPick={field => onChange({ ...transfer, by: [field] })} />}
       </div>}
     </div>}
+    {selected?.optionalPointColumns && <PointMatchingFields columns={selected.optionalPointColumns}
+      table={tables[0]} transfer={transfer} onChange={onChange} />}
+    {selected?.targetSharingDefault !== undefined && (!defaultSharingOnly || transfer.targetSharing === false) &&
+      <div className="transfer-settings transfer-settings-options">
+        <label title="Share each covered metre once, or let each zone receive its own intersecting fraction.">
+          <input type="checkbox" checked={transfer.targetSharing ?? selected.targetSharingDefault} onChange={event => {
+            const next = { ...transfer };
+            if (event.currentTarget.checked) delete next.targetSharing;
+            else next.targetSharing = false;
+            onChange(next);
+          }} />
+          Share across overlapping zones
+        </label>
+        {transfer.targetSharing === false && <small>Each zone receives its own intersecting fraction. Share weights are ignored.</small>}
+      </div>}
     {selected && <TransferLengthSettings key={selected.id} operator={selected} transfer={transfer} onChange={onChange} />}
   </>;
 }
@@ -471,6 +533,7 @@ export function SourceTransferEditor({ config, kpi, source, onChange }: {
   const group = sourceTransferGroup(config, table);
   if (!group || (group === 'L2L' && !table.linkNetwork)) return null;
   const targetOptions = linkNetworks.filter((network) => group !== 'L2L' || network !== table.linkNetwork);
+  const supportedTargets = l3Targets[table.linkNetwork ?? 'Point'];
   const target = targetOptions.find((entry) => entry === transfer?.targetNetwork);
   const operator = transferOperators.find(entry => entry.id === transfer?.operator);
   const toggleLabel = !transfer ? 'Conflate source…' : issue || !operator ? 'Complete source transfer'
@@ -497,12 +560,17 @@ export function SourceTransferEditor({ config, kpi, source, onChange }: {
             }
           }}>
             <option value="" disabled>Choose network…</option>
-            {targetOptions.map((network) => <option key={network} value={network} data-network={network}>{network} Link</option>)}
+            {targetOptions.map((network) => <option key={network} value={network} data-network={network}>
+              {network} Link{!supportedTargets.includes(network) && ' · plan only'}
+            </option>)}
           </select>
         </label>
         {target && transfer && <OperatorControls config={config} kpi={kpi} group={group} transfer={transfer} tables={[table]} source={source}
           layers={transferWeightLayers(config, table, target)} onChange={selection => onChange({ targetNetwork: target, ...selection })} />}
       </div>
+      {target && !supportedTargets.includes(target) && <div className="link-transfer-issue">
+        L3 has no direct transfer from {table.linkNetwork ?? 'Point'} to {target}. You can keep this plan in the library.
+      </div>}
       {issue && <div className="link-transfer-issue" role="status">{issue}</div>}
     </div>}
   </div>;
@@ -525,11 +593,12 @@ function ResultTransferEditor({ config, kpi, group, target, transfer, issue, onC
   const tables = config.dataSources.filter(table => matchesWeightLayer(table, layers.contribution));
   const targetLabel = target === 'OSM' ? target : config.spatialScaleDefinitions[target].name;
   const linkLabel = config.spatialScaleDefinitions.link.name;
+  const operator = transferOperators.find(entry => entry.id === transfer.operator);
   return <div className={area ? 'spatial-scale-formula-body link-transfer-area' : 'link-transfer-display'} role="group" aria-label={area ? `${targetLabel} link-to-zone transfer` : 'OSM display transfer'}>
     <div className="link-transfer-heading">
       {!area && <strong><NetworkBadge network="OSM" /> display transfer</strong>}
-      <TransferInputPicker config={config} kpi={kpi} inputLatex={transfer.inputLatex} renderInputLatex={renderInputLatex}
-        onChange={inputLatex => onChange({ ...transfer, inputLatex })} />
+      {operator?.source !== null && <TransferInputPicker config={config} kpi={kpi} inputLatex={transfer.inputLatex} renderInputLatex={renderInputLatex}
+        onChange={inputLatex => onChange({ ...transfer, inputLatex })} />}
       <span>
         {network && <><NetworkBadge network={network} /> {linkLabel}</>}
         <ArrowRight size={12} aria-label="to" />
@@ -537,9 +606,24 @@ function ResultTransferEditor({ config, kpi, group, target, transfer, issue, onC
       </span>
     </div>
     <div className="link-transfer-controls">
+      {target === 'subRegion' && operator && <label className="link-transfer-field">
+        <span>Sub-region type</span>
+        <select value={transfer.targetZoneType ?? 'county'} onChange={event => {
+          const type = targetZoneTypes.find(type => type === event.currentTarget.value);
+          const next = { ...transfer };
+          if (!type || type === 'county') delete next.targetZoneType;
+          else next.targetZoneType = type;
+          onChange(next);
+        }}>
+          {targetZoneTypes.map(type => <option key={type} value={type}>{type[0].toUpperCase() + type.slice(1).replace('_', ' ')}</option>)}
+        </select>
+      </label>}
       {network && <OperatorControls config={config} kpi={kpi} key={network} group={group} transfer={transfer} tables={tables}
-        layers={layers} onChange={onChange} />}
+        defaultSharingOnly={requiresDefaultSharing(network, target)} layers={layers} onChange={onChange} />}
     </div>
+    {network && !l3Targets[network].includes(target) && <div className="link-transfer-issue">
+      L3 has no direct transfer from {network} to {targetLabel}. You can keep this plan in the library.
+    </div>}
     {issue && <div className="link-transfer-issue" role="status">{issue}</div>}
     {transfer.operator && !issue ? children : null}
   </div>;

@@ -12,7 +12,7 @@ import { groupLabelLatex } from '../src/transferGrouping.ts';
 import { latexReplacer } from '../src/globalDefinitions.ts';
 import { uniqueTransferLatex } from '../src/sourceTransferSymbols.ts';
 import * as transfers from '../src/linkTransfers.ts';
-import { linkNetworks, type AreaTransfer, type KpiDataFieldSource, type ResultLinkTransfer } from '../src/types.ts';
+import { linkNetworks, targetZoneTypes, type AreaTransfer, type KpiDataFieldSource, type ResultLinkTransfer } from '../src/types.ts';
 
 // Exercise the editor callbacks before mounting the browser-specific popover and search controls.
 const source = readFileSync(new URL('../src/LinkTransferEditors.tsx', import.meta.url), 'utf8');
@@ -21,7 +21,7 @@ const compiled = ts.transpileModule(components + '\n({AreaTransferEditor, Displa
   compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React }
 }).outputText;
 const editors = runInNewContext(compiled, {
-  ...badges, ...transfers, React, linkNetworks, ArrowRight: 'svg', TransferOperatorPicker: 'operator-picker', TransferInputPicker: 'input-picker',
+  ...badges, ...transfers, React, linkNetworks, targetZoneTypes, ArrowRight: 'svg', TransferOperatorPicker: 'operator-picker', TransferInputPicker: 'input-picker',
   groupLabelLatex, latexReplacer, uniqueTransferLatex, transferFilterParts, decorateFilterLatex, renderFormulaMarkup, Filter: 'svg', Layers: 'svg', useRef: () => ({ current: null }), useEffect: () => {},
   useState: (initial: unknown) => [initial, () => {}], ChevronRight: 'svg', useId: () => 'panel', ChevronDown: 'svg', Plus: 'svg', X: 'svg'
 });
@@ -65,9 +65,9 @@ function fixture() {
     tag: '', leftExpression: 'trips', formula: 'trips = 1', rightExpression: '1', generalExplanation: '', terms: []
   }] }];
   config.kpis = [kpi];
-  const render = (area = false) => {
+  const render = (area = false, scale: 'taz' | 'subRegion' | 'corridor' = 'taz') => {
     const editor = area ? editors.AreaTransferEditor({
-      config, kpi, scale: 'taz', onChange: (value: AreaTransfer) => { kpi.spatialScales.taz.areaTransfer = value; }
+      config, kpi, scale, onChange: (value: AreaTransfer) => { kpi.spatialScales[scale].areaTransfer = value; }
     }) : editors.DisplayTransferEditor({
       config, kpi, onChange: (value: ResultLinkTransfer) => { kpi.displayTransfer = value; }
     });
@@ -77,6 +77,8 @@ function fixture() {
     return {
       editor, network: nodes.find(node => node.type === 'select'), input: nodes.find(node => node.type === 'input-picker'),
       operator: inputs.find(node => node.type === 'operator-picker'),
+      sharing: inputs.find(node => node.props.type === 'checkbox'),
+      addShare: inputs.find(node => node.props['aria-label'] === 'Add share weight'),
       toggle: (label: string) => inputs.find(node => node.props['aria-label'] === label).props.onClick(),
       weight: inputs.find(node => node.props.label === 'Weight' || node.props.label === 'Contribution weight'),
       share: inputs.find(node => node.props.label === 'Share weight'), length: lengthSettings(inputs)
@@ -185,6 +187,39 @@ test('native OSM has no display transfer and still supports area transfers', () 
   assert.equal(kpi.displayTransfer, undefined);
 });
 
+test('Count hides the saved input, and sharing and zone choices follow the operator and scale', () => {
+  const { kpi, render } = fixture();
+  kpi.linkNetwork = 'OSM';
+  const zone = kpi.spatialScales.subRegion;
+  zone.applicable = true;
+  zone.areaTransfer = { operator: 'L2Z_COUNT', inputLatex: 'trips' };
+  const current = () => render(true, 'subRegion');
+  assert.equal(current().input, undefined);
+  assert.equal(current().sharing.props.checked, true);
+  assert.ok(current().addShare);
+  current().network.props.onChange({ currentTarget: { value: 'city' } });
+  current().sharing.props.onChange({ currentTarget: { checked: false } });
+  assert.equal(current().addShare, undefined);
+  assert.equal(zone.areaTransfer.targetSharing, false);
+  assert.equal(zone.areaTransfer.targetZoneType, 'city');
+  current().operator.props.onChange(transfers.transferOperators.find(op => op.id === 'L2Z_QUALITY'));
+  assert.equal(current().input.props.inputLatex, 'trips');
+  assert.equal(current().sharing, undefined);
+  assert.equal(zone.areaTransfer.targetSharing, undefined);
+  assert.equal(zone.areaTransfer.targetZoneType, 'city');
+  current().network.props.onChange({ currentTarget: { value: 'county' } });
+  assert.equal(zone.areaTransfer.targetZoneType, undefined);
+
+  const corridor = kpi.spatialScales.corridor;
+  corridor.applicable = true;
+  corridor.areaTransfer = { operator: 'L2Z_COUNT', targetWeights: null };
+  const tags = () => render(true, 'corridor');
+  assert.equal(tags().sharing, undefined);
+  tags().toggle('Remove share weight');
+  assert.equal(tags().addShare, undefined);
+  assert.equal(tags().share, undefined);
+});
+
 function pointFixture() {
   const { config } = fixture();
   const point = config.dataSources[0];
@@ -205,12 +240,14 @@ function pointFixture() {
     const controls = nodes.find(node => node.type.name === 'OperatorControls');
     const inputs = elements(controls.type(controls.props));
     const group = inputs.find(node => node.type.name === 'ByPicker');
+    const matching = inputs.find(node => node.type.name === 'PointMatchingFields');
+    const selectors = matching ? elements(matching.type(matching.props)).filter(node => node.type === 'select') : [];
     const filter = inputs.find(node => node.type.name === 'FilterEditor');
     const condition = filter ? elements(filter.type(filter.props)) : [];
     const fieldPickers = condition.filter(node => node.props.label === 'Filter field');
     const aliases = condition.filter(node => node.props.onBlur);
     return { picker: group && group.type(group.props).props, operator: inputs.find(node => node.type === 'operator-picker'), length: lengthSettings(inputs),
-      network: nodes.find(node => node.type === 'select'),
+      network: nodes.find(node => node.type === 'select'), selectors,
       weight: inputs.find(node => node.props.label === 'Contribution weight'), share: inputs.find(node => node.props.label === 'Share weight'),
       toggle: (label: string) => inputs.find(node => node.props['aria-label'] === label).props.onClick(), fields: fieldPickers[0], alias: aliases[0], fieldPickers, aliases,
       add: condition.find(node => node.props['aria-label'] === 'Add filter field'),
@@ -223,6 +260,25 @@ function pointFixture() {
 }
 
 const fieldIds = (picker: any) => Array.from(picker.props.options, ({ weight }: any) => [weight.dataSourceId, weight.fieldId]);
+
+test('point matching fields are optional, typed, local and independent of the statistic', () => {
+  const { render, citation, select, config } = pointFixture();
+  const { selectors } = render();
+  const choices = (node: any) => elements(node).filter(child => child.type === 'option').map(child => child.props.children);
+  assert.equal(selectors.length, 4);
+  for (const node of selectors.slice(0, 3)) assert.deepEqual(choices(node), ['None', 'Severity']);
+  const heading = selectors[3];
+  assert.deepEqual(choices(heading), ['None', 'TDM weight']);
+  heading.props.onChange({ currentTarget: { value: elements(heading).find(node => node.props.children === 'TDM weight').props.value } });
+  select('P2L_QUALITY');
+  const bound = transfers.sourceTransferCall(config, citation)?.point_columns?.heading;
+  assert.equal(bound?.fieldId, 'w');
+  assert.equal(bound?.dataSourceId, citation.dataSourceId);
+  citation.transfer!.pointHints!.heading = null;
+  assert.equal(render().selectors[3].props['aria-invalid'], true);
+  render().selectors[3].props.onChange({ currentTarget: { value: '' } });
+  assert.equal(citation.transfer?.pointHints, undefined);
+});
 
 test('citation weights use separate numeric lists for compatible source and target units, independent of Filter and By', () => {
   const { config, render, citation, select } = pointFixture();

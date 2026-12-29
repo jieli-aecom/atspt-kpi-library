@@ -1,12 +1,13 @@
 import {
   linkNetworks,
   spatialScaleKeys,
+  targetZoneTypes,
   type KpiDataFieldSource,
   type KpiMetric,
   type KpiPoolConfig
 } from './types';
 import { effectiveKpiSources } from './kpiSourceDependencies.js';
-import { areaTransferCall, displayTransferCall, sourceTransferCall, supportsAreaTransfer, transferGroups, transferOperators } from './linkTransfers.js';
+import { areaTransferCall, displayTransferCall, l3LayerNames, l3Targets, pointHintDefinitions, sourceTransferCall, supportsAreaTransfer, transferGroups, transferOperators } from './linkTransfers.js';
 import { sourceTransferSymbols } from './sourceTransferSymbols.js';
 import { sourceTransferDimensions, transferResultDimensions } from './transferGrouping.js';
 
@@ -35,6 +36,10 @@ export const buildSystematicJsonExport = (config: KpiPoolConfig, kpis: readonly 
       'Link Networks': linkNetworks,
       'Transfer Groups': transferGroups,
       'Transfer Operators': transferOperators,
+      'L3 Layer Names': l3LayerNames,
+      'L3 Targets': l3Targets,
+      'Point Matching Fields': pointHintDefinitions,
+      'Sub-Region Types': targetZoneTypes,
       'Spatial Scales': spatialScaleKeys.map((id) => ({ id, label: config.spatialScaleDefinitions[id].name, latex: config.spatialScaleDefinitions[id].latex })),
       'Generic Spatial Units': [{ id: 'zone', label: config.spatialScaleDefinitions.zone.name, latex: config.spatialScaleDefinitions.zone.latex }, { id: 'point', label: 'Point', latex: 'Point' }],
       'Performance Areas': config.enums.performanceArea,

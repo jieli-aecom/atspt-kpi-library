@@ -1,5 +1,5 @@
 import {
-  linkNetworks, sourceTableUnit, type DataSource, type KpiDataFieldSource, type KpiPoolConfig,
+  linkNetworks, pointHintKeys, sourceTableUnit, targetZoneTypes, type DataSource, type DataSourceField, type KpiDataFieldSource, type KpiPoolConfig, type PointHintKey,
   type LinkNetwork, type LinkTransfer, type SpatialScaleKey, type TransferField, type TransferFilter, type TransferOperatorId, type TransferSelection
 } from './types.js';
 
@@ -9,6 +9,31 @@ export const transferGroups = {
   L2Z: 'Line to zone'
 } as const;
 export type TransferGroup = keyof typeof transferGroups;
+
+// The library also describes planned transfers. Keep its stable IDs separate from L3 release names.
+export const l3LayerNames = {
+  TMC: 'INRIX', Rhino: 'RHINO', TDM: 'TDM', OSM: 'OSM',
+  cell: 'Cells', taz: 'TAZs', subRegion: 'Sub-Regions', corridor: 'Corridor Tags'
+} as const;
+export const l3Targets: Record<LinkNetwork | 'Point', readonly (LinkNetwork | SpatialScaleKey)[]> = {
+  Point: ['TDM', 'OSM'], TMC: ['TDM'], Rhino: ['TDM', 'OSM', 'corridor'],
+  TDM: ['OSM', 'Rhino', 'cell', 'taz', 'subRegion', 'corridor'],
+  OSM: ['cell', 'taz', 'subRegion', 'corridor']
+};
+
+// Structural point columns go on the upload rows, independently of the declared attributes.
+export const pointHintDefinitions = {
+  highway: { label: 'Highway', type: 'text', description: 'One route, e.g. I-45 or US 59' },
+  road_part: { label: 'Road part', type: 'text', description: 'mainlane, frontage, connector or other' },
+  street_name: { label: 'Street name', type: 'text', description: 'Street name or alias' },
+  heading: { label: 'Heading', type: 'number', description: '0–360° clockwise from north' }
+} as const;
+
+export function matchesPointHint(key: PointHintKey, field: DataSourceField) {
+  return pointHintDefinitions[key].type === 'number' ? field.dataType === 'number'
+    : field.dataType === 'text' || field.dataType === 'enum';
+}
+
 const statistics = {
   QUANTITY: 'Quantity', QUALITY: 'Quality', RATE: 'Rate', CATEGORY: 'Category',
   MINIMUM: 'Minimum', MAXIMUM: 'Maximum', COUNT: 'Count'
@@ -18,9 +43,12 @@ export type TransferOperator = {
   id: TransferOperatorId;
   group: TransferGroup;
   label: typeof statistics[keyof typeof statistics];
+  source: 'numeric' | 'nonnegative' | 'any' | null;
   numericSource: boolean;
   parameters: string[];
-  optionalParameters: ('weight' | 'target_weights' | 'filter' | 'by' | keyof TransferLengthFlags)[];
+  optionalParameters: ('weight' | 'target_weights' | 'filter' | 'by' | 'target_sharing' | keyof TransferLengthFlags)[];
+  optionalPointColumns?: readonly PointHintKey[];
+  targetSharingDefault?: boolean;
   lengthDefaults: TransferLengthFlags;
 };
 
@@ -37,16 +65,37 @@ export const transferOperators: TransferOperator[] = (Object.keys(transferGroups
       lengthDefaults.weight_length_prop = false;
       optionalParameters.push('weight_length_prop');
     }
+    const sharing = group === 'L2Z' && optionalParameters.includes('target_weights');
+    if (sharing) optionalParameters.push('target_sharing');
+    const source = label === 'Count' ? null : label === 'Category' ? 'any' : label === 'Rate' ? 'nonnegative' : 'numeric';
     return {
       id: `${group}_${stat}` as TransferOperatorId, group, label,
-      numericSource: label !== 'Category' && label !== 'Count',
-      parameters: ['target_layer', 'source_layer', 'source'], optionalParameters, lengthDefaults
+      source, numericSource: source === 'numeric' || source === 'nonnegative',
+      parameters: ['target_layer', 'source_layer', ...(source ? ['source'] : [])], optionalParameters, lengthDefaults,
+      ...(group === 'P2L' && { optionalPointColumns: pointHintKeys }),
+      ...(sharing && { targetSharingDefault: true })
     };
   })
 );
 export const operatorById = new Map(transferOperators.map(operator => [operator.id, operator]));
 export const isLinkNetwork = (value: unknown): value is LinkNetwork => linkNetworks.some(network => network === value);
 export const isTransferOperatorId = (value: unknown): value is TransferOperatorId => operatorById.has(value as TransferOperatorId);
+
+export const requiresDefaultSharing = (source: string | undefined, target: string) => source === 'OSM' && target === 'corridor';
+
+export function zoneOptionsIssue(operator: TransferOperator, source: string | undefined, target: string, selection: TransferSelection) {
+  if (selection.targetSharing !== undefined && operator.targetSharingDefault === undefined) {
+    return 'Only L2Z Quantity and Count support target sharing.';
+  }
+  if (selection.targetZoneType !== undefined &&
+    (operator.group !== 'L2Z' || target !== 'subRegion' || !targetZoneTypes.includes(selection.targetZoneType))) {
+    return 'Choose a valid zone type for Sub-Regions only.';
+  }
+  if (operator.group === 'L2Z' && requiresDefaultSharing(source, target)) {
+    if (selection.targetSharing === false) return 'OSM to Corridor Tags requires default sharing. Enable sharing across zones.';
+    if (selection.targetWeights !== undefined) return 'OSM to Corridor Tags requires default sharing. Remove the share weight.';
+  }
+}
 
 type ScaleConfig = Pick<KpiPoolConfig, 'spatialScaleDefinitions'>;
 export const sourceTransferGroup = (config: ScaleConfig, table?: DataSource): 'L2L' | 'P2L' | undefined => {
@@ -107,7 +156,7 @@ export function transferOptionsIssue(
   layers: ReturnType<typeof transferWeightLayers>, citation?: DataSource,
   equationExists?: (name: string) => boolean
 ): string | undefined {
-  const { weight, targetWeights, by, filter } = transfer;
+  const { weight, targetWeights, by, filter, pointHints } = transfer;
   const field = (ref: TransferField) => config.dataSources.find(t => t.id === ref.dataSourceId &&
     (citation ? t.id === citation.id : matchesWeightLayer(t, layers.contribution)))?.fields.find(f => f.id === ref.fieldId);
   if (weight !== undefined) {
@@ -117,9 +166,21 @@ export function transferOptionsIssue(
         : 'Choose a numeric contribution weight from a table matching the source unit and network.';
     }
   }
-  if (targetWeights !== undefined && (!operator.optionalParameters.includes('target_weights') || !targetWeights ||
+  if (transfer.targetSharing !== false && targetWeights !== undefined && (!operator.optionalParameters.includes('target_weights') || !targetWeights ||
     !isWeightField(config, layers.share, targetWeights))) {
     return 'Choose a positive numeric share weight from the target layer.';
+  }
+  if (pointHints) {
+    if (!operator.optionalPointColumns || !citation) return 'Matching fields apply only to point sources.';
+    for (const key of operator.optionalPointColumns) {
+      const ref = pointHints[key];
+      if (ref === undefined) continue;
+      const selected = ref && field(ref);
+      if (!selected || !matchesPointHint(key, selected)) {
+        const { label, type } = pointHintDefinitions[key];
+        return `Choose a ${type === 'number' ? 'numeric' : 'text or domain'} field on this point table for ${label}, or remove the match.`;
+      }
+    }
   }
   if (filter) {
     if (filter.fields.some(binding => !field(binding.field))) return 'Choose a source field for each filter binding.';
@@ -140,7 +201,8 @@ export const citationTransferIssue = (config: Pick<KpiPoolConfig, 'spatialScaleD
   if (fieldId && operator.numericSource && table.fields.find(field => field.id === fieldId)?.dataType !== 'number') {
     return `${operator.label} requires a numeric source. Choose Category or Count for this field.`;
   }
-  return transferOptionsIssue(config, operator, transfer, transferWeightLayers(config, table, transfer.targetNetwork), table);
+  return zoneOptionsIssue(operator, table.linkNetwork, transfer.targetNetwork, transfer) ??
+    transferOptionsIssue(config, operator, transfer, transferWeightLayers(config, table, transfer.targetNetwork), table);
 };
 
 export const sourceSpatialUnit = (config: ScaleConfig, table?: DataSource) => ({

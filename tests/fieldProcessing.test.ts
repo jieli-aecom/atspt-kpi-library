@@ -181,7 +181,7 @@ test('processing weights follow field moves and separated point filter and By ch
     delete table.linkNetwork;
   }
   citation.transfer!.operator = 'P2L_COUNT';
-  assert.deepEqual(separatedTransferFields(config, input.id, 'value'), { grouping: 1, conditions: 1 });
+  assert.deepEqual(separatedTransferFields(config, input.id, 'value'), { grouping: 1, conditions: 1, pointHints: 0 });
   const next = moveTableField(config, input.id, 'value', 'other').config;
   const source = next.dataSources[0].fields[1].sources![0] as KpiDataFieldSource;
   assert.equal(source.dataSourceId, 'other');

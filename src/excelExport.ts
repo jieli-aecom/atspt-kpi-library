@@ -303,7 +303,7 @@ function fieldName(tables: ReadonlyMap<string, DataSource>, ref: { dataSourceId:
   return `${table?.name || ref.dataSourceId}.${field?.name || ref.fieldId}`;
 }
 
-function formatExcelTransferValue(value: TransferCall['source'], { config, tables, kpi }: ExcelTransferContext) {
+function formatExcelTransferValue(value: NonNullable<TransferCall['source']>, { config, tables, kpi }: ExcelTransferContext) {
   if (value.type === 'kpiResult') return `Calculated KPI (${kpi.name || kpi.id})`;
   if (value.type === 'dataField') return fieldName(tables, value);
   if (value.type === 'equation') return `Equation (${value.latex})`;
@@ -316,9 +316,16 @@ function formatExcelTransfer(call: TransferCall, context: ExcelTransferContext, 
   const { target_layer, source_layer, transfer_type, weight, target_weights, filter, by } = call;
   const { tables } = context;
   const layer = transfer_type === 'P2L' ? tables.get(source_layer)?.name || source_layer : source_layer;
-  const args = [`target_layer=${areaName ?? target_layer}`, `source_layer=${layer}`, `source=${formatExcelTransferValue(call.source, context)}`];
+  const args = [`target_layer=${areaName ?? target_layer}`, `source_layer=${layer}`];
+  if (call.target_zone_type) args.push(`target_zone_type=${call.target_zone_type}`);
+  if (call.point_columns) {
+    const bindings = Object.entries(call.point_columns).map(([key, field]) => `${key}=${fieldName(tables, field)}`);
+    args.push(`point_columns=[${bindings.join(', ')}]`);
+  }
+  if (call.source) args.push(`source=${formatExcelTransferValue(call.source, context)}`);
   if (weight) args.push(`weight=${weight.type === 'equation' ? `Equation (${weight.leftExpression})` : fieldName(tables, weight)}`);
   if (target_weights) args.push(`target_weights=${fieldName(tables, target_weights)}`);
+  if (call.target_sharing !== undefined) args.push(`target_sharing=${call.target_sharing}`);
   if (filter) {
     const bindings = filter.fields.map(({ field, alias }) => `${alias} = ${fieldName(tables, field)}`);
     args.push(`filter=${filter.expression} [${bindings.join(', ')}]`);
@@ -396,6 +403,7 @@ export const buildKpiExcelRows = (
           if (source.isTransferWeight) label += ' (transfer weight)';
           if (source.isTransferBy) label += ' (group by)';
           if (source.isTransferFilter) label += ' (transfer filter)';
+          if (source.isTransferPointHint) label += ' (point matching)';
           status = fieldStatus(field);
           break;
         }

@@ -1,6 +1,6 @@
 import { resultTransferNetwork, supportsAreaTransfer } from './linkTransfers.js';
 import { fieldKey } from './sourceLinkTransfers.js';
-import { spatialScaleKeys, type KpiMetric, type KpiSourceItem, type TransferWeight, type TransferSelection } from './types.js';
+import { pointHintKeys, spatialScaleKeys, type KpiMetric, type KpiSourceItem, type TransferWeight, type TransferSelection } from './types.js';
 
 type SourceSelection = {
   sources: readonly KpiSourceItem[];
@@ -9,7 +9,7 @@ type SourceSelection = {
   linkNetwork?: KpiMetric['linkNetwork'];
 };
 type FieldRef = Extract<TransferWeight, { type: 'dataField' }>;
-type TransferFieldRole = 'isTransferWeight' | 'isTransferBy' | 'isTransferFilter';
+type TransferFieldRole = 'isTransferWeight' | 'isTransferBy' | 'isTransferFilter' | 'isTransferPointHint';
 type TransferFieldRoles = Partial<Record<TransferFieldRole, true>>;
 export type EffectiveKpiSource = KpiSourceItem & TransferFieldRoles;
 
@@ -22,9 +22,12 @@ export function transferFieldDependencies(kpi: SourceSelection) {
   };
   const collect = (transfer: TransferSelection) => {
     add(transfer.weight);
-    add(transfer.targetWeights);
+    if (transfer.targetSharing !== false) add(transfer.targetWeights);
     transfer.by?.forEach(ref => add(ref, 'isTransferBy'));
     transfer.filter?.fields.forEach(({ field }) => add(field, 'isTransferFilter'));
+    if (transfer.pointHints) {
+      for (const key of pointHintKeys) add(transfer.pointHints[key], 'isTransferPointHint');
+    }
   };
   for (const source of kpi.sources) {
     if (source.type === 'dataField' && source.transfer) collect(source.transfer);
@@ -50,7 +53,7 @@ export function effectiveKpiSources(kpi: SourceSelection): readonly EffectiveKpi
   const selected = new Set(kpi.sources.flatMap((source) => source.type === 'dataField' ? [fieldKey(source)] : []));
   const usedIds = new Set(kpi.sources.map((source) => source.id));
   const implicit = fields.filter((field) => !selected.has(fieldKey(field))).map((field) => {
-    const role = field.isTransferWeight ? 'weight' : field.isTransferBy ? 'group' : 'condition';
+    const role = field.isTransferWeight ? 'weight' : field.isTransferBy ? 'group' : field.isTransferFilter ? 'condition' : 'match';
     let id = `transfer-${role}:${fieldKey(field)}`;
     while (usedIds.has(id)) id += `-${role}`;
     usedIds.add(id);

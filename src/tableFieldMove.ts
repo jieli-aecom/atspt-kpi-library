@@ -1,4 +1,4 @@
-import { sourceTableUnit, spatialScaleKeys, type KpiPoolConfig, type KpiSourceItem, type TransferField, type TransferSelection } from './types.js';
+import { pointHintKeys, sourceTableUnit, spatialScaleKeys, type KpiPoolConfig, type KpiSourceItem, type TransferField, type TransferSelection } from './types.js';
 
 export type TableFieldMoveResult = {
   config: KpiPoolConfig;
@@ -32,22 +32,25 @@ const staysWithCitation = (inputFieldId: string, citationFieldId: string, movedF
 export function separatedTransferFields(config: KpiPoolConfig, tableId: string, fieldId: string) {
   let grouping = 0;
   let conditions = 0;
+  let pointHints = 0;
   const countSeparated = (sources: KpiSourceItem[]) => {
     for (const source of sources) {
       if (source.type !== 'dataField' || source.dataSourceId !== tableId) continue;
       const transfer = source.transfer;
-      if (transfer?.by?.some(ref => ref.fieldId && !staysWithCitation(ref.fieldId, source.fieldId, fieldId))) grouping++;
-      if (transfer?.filter?.fields.some(({ field }) => field.fieldId && !staysWithCitation(field.fieldId, source.fieldId, fieldId))) conditions++;
+      const separated = (ref: TransferField | null) => ref?.fieldId && !staysWithCitation(ref.fieldId, source.fieldId, fieldId);
+      if (transfer?.by?.some(separated)) grouping++;
+      if (transfer?.filter?.fields.some(({ field }) => separated(field))) conditions++;
+      if (transfer?.pointHints && Object.values(transfer.pointHints).some(separated)) pointHints++;
     }
   };
   for (const kpi of config.kpis) countSeparated(kpi.sources);
   for (const table of config.dataSources) {
     for (const field of table.fields) if (field.sources) countSeparated(field.sources);
   }
-  return { grouping, conditions };
+  return { grouping, conditions, pointHints };
 }
 
-/** Local references (Filter and By) must stay with the citation. Weights follow their layer. */
+/** Local references (Filter, By and point matching) must stay with the citation. Weights follow their layer. */
 export function mapTransferFields<T extends TransferSelection>(
   transfer: T, map: (ref: TransferField, local: boolean) => TransferField
 ): T {
@@ -59,6 +62,14 @@ export function mapTransferFields<T extends TransferSelection>(
   if (transfer.targetWeights) {
     const targetWeights = map(transfer.targetWeights, false);
     if (targetWeights !== transfer.targetWeights) next = { ...next, targetWeights: targetWeights.fieldId ? targetWeights : null };
+  }
+  if (transfer.pointHints) {
+    for (const key of pointHintKeys) {
+      const ref = transfer.pointHints[key];
+      if (!ref) continue;
+      const field = map(ref, true);
+      if (field !== ref) next = { ...next, pointHints: { ...next.pointHints, [key]: field.fieldId ? field : null } };
+    }
   }
   if (transfer.by) {
     const by = transfer.by.map(ref => map(ref, true));

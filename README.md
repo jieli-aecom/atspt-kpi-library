@@ -110,7 +110,11 @@ All methods require `Authorization: Bearer <KPI_LIBRARY_SECRET>`. Responses use 
 
 ## Schema compatibility
 
-`CURRENT_SCHEMA_VERSION` in [`src/types.ts`](src/types.ts) is the authoritative schema version. Schema 59 adds TDM, TMC, Rhino, and OSM Link networks. Earlier Link tables and Link-based KPIs migrate to TDM. Their OSM display transfer stays empty until an editor specifies one.
+`CURRENT_SCHEMA_VERSION` in [`src/types.ts`](src/types.ts) is the authoritative schema version. Schema 70 adds optional point matching fields, zone sharing and Sub-Region types. Older transfers keep their bindings. Points initially use coordinates alone, zones share overlapping contributions and Sub-Regions use counties. A field named `heading` or `highway` remains an ordinary attribute until explicitly selected. Count keeps any saved input symbol for switching operators, but omits the value from exported calls.
+
+An older OSM-to-Corridor share weight is retained for review. The upgrade warning identifies the KPI. Remove that weight in Spatial Scales before saving, since L3 requires default sharing for OSM corridor tags. A matching field that disappears, moves away from the citation or changes to an incompatible type also needs review. Choose a replacement or select **None**.
+
+Schema 59 adds TDM, TMC, Rhino, and OSM Link networks. Earlier Link tables and Link-based KPIs migrate to TDM. Their OSM display transfer stays empty until an editor specifies one.
 
 Schema 53 makes the numeric `displayNumber` optional (`null` when blank), separate from the internal `id`. Older rows without numbers, new rows, and duplicates start blank so users can assign numbers gradually. Valid existing numbers are preserved; missing, invalid, or colliding numbers become blank, including during imports and concurrent merges. Assigned numbers must be unique, and users can clear a number to leave it unassigned. The Name column sorts numerically and keeps that direction as a secondary sort when another column is sorted. Unnumbered rows follow numbered rows in either direction and retain their stored order within primary-sort ties. Clearing all sorts restores manual row order. Its filter combines name/description text, an exact KPI number, status, note labels, and scenario buttons; multiple scenario selections match any selected type.
 
@@ -142,27 +146,57 @@ See [`src/types.ts`](src/types.ts) for the complete current model.
 
 ## Systematic JSON export
 
-**Export as JSON** downloads the KPIs in the current filtered and sorted view. The report includes source fields, formulas, spatial scales, use-case assignments, and configured transfers. Each completed transfer has a `call` with named layer, operator, source, and optional arguments. These are design-time references to fields and KPI equations. Upload IDs, actual source values, and per-target weight maps are supplied at execution time outside the library.
+**Export as JSON** downloads the KPIs in the current filtered and sorted view. The report includes source fields, formulas, spatial scales, use-case assignments, and configured transfers. Each completed transfer has a `call` with named layers, an operator, a source value when applicable, and optional arguments. These are design-time references to fields and KPI equations. Upload IDs, actual source values, and per-target weight maps are supplied at execution time outside the library.
 
 ### Data transfers
 
-In **KPI sources**, choose **Conflate source** on a Link or Point field and choose a target network. In **Spatial Scales**, a new non-OSM basic Link KPI needs an OSM display operator. For other applicable scales, select **L2Z operator** to aggregate from the basic network, including OSM. Switching back to **Equation** restores the scale’s saved formula.
+In **KPI sources** or a field’s processing sources, choose **Conflate source** on a Link or Point field and choose a target network. In **Spatial Scales**, a new non-OSM basic Link KPI needs an OSM display operator. For other applicable scales, select **L2Z operator** to aggregate from the basic network, including OSM. Switching back to **Equation** restores the scale’s saved formula.
 
 | Operator | Calculation | Transfer types | Optional weights |
 | --- | --- | --- | --- |
 | Quantity | Sum | P2L, L2L, L2Z | Source and target |
 | Quality | Arithmetic mean | P2L, L2L, L2Z | Source |
-| Rate | Harmonic mean of positive values | L2L, L2Z | Source |
+| Rate | Harmonic mean of nonnegative values. A zero with positive weight yields zero. | L2L, L2Z | Source |
 | Category | Mode | P2L, L2L, L2Z | Source |
 | Minimum and Maximum | Lowest or highest value | P2L, L2L, L2Z | None |
-| Count | Count contributing records | P2L, L2L, L2Z | Source |
+| Count | Sum of weighted record shares, which can be fractional | P2L, L2L, L2Z | Source and target |
 
-Select **Weight**, **Filter**, **By**, or **Target weights** to add an optional argument. Select the same control again to remove it. All operators support Filter and By together or separately.
+Select an optional argument to add it and select it again to remove it. All operators support Filter and By together or separately.
 
-- **Weight** uses a numeric field in the cited table. Display and zone transfers can use a numeric field on the basic network or a named KPI equation output.
+- **Weight** or **Contribution weight** uses a numeric field on the source unit and network. Display and zone transfers can also use a named KPI equation output.
 - **Filter** binds source fields to aliases in one SQL-like expression, for example `CrashSeverity = 'Fatal' AND Year >= 2020`. The library checks bindings and records the expression for downstream use.
 - **By** chooses one domain field on the source layer and produces a result per domain option. Referenced table fields contribute to KPI readiness and dependency tracking.
-- **Target weights** identifies the numeric field on the target layer that supplies positive share weights for Quantity.
+- **Share weight** identifies a positive numeric target field for Quantity and Count. P2L combines the target weights with the service’s directional snap weights and normalizes the products per point. Even without matching fields, the service may split a point between directions using traffic volume or lane count.
+- **Share across overlapping zones** applies to L2Z Quantity and Count. By default, each covered metre contributes once. Turn sharing off to give each zone its own intersecting fraction, including overlaps. The library retains a selected share weight but omits it from calls and dependencies while sharing is off.
+- **Sub-region type** chooses county (default), city, commissioner precinct or unincorporated. The override becomes `target_zone_type` on the L3 upload.
+- **Length settings** controls `value_length_prop` on L2L Quantity (default true) and Quality (default false). The `weight_length_prop` option defaults to false for weighted L2L and L2Z Quality, Rate and Category.
+
+#### Point matching fields
+
+Every P2L operator can use any subset of the following fields from the cited Point table. Open **Point matching fields** to bind them. Blank or null values supply no hint for that row. The library checks field types. L3 validates individual values at upload time.
+
+| Upload column | Library field | Values |
+| --- | --- | --- |
+| `highway` | Text or domain | One route such as I-45 or US 59 |
+| `road_part` | Text or domain | `mainlane`, `frontage`, `connector` or `other` |
+| `street_name` | Text or domain | Street name or alias |
+| `heading` | Number | 0–360 degrees clockwise from north, with 360 equivalent to 0 |
+
+The P2L plan’s `source_layer` identifies the local point table. Omit `source_layer` on the actual L3 upload. Copy the `point_columns` bindings into the upload rows alongside `id`, `lon` and `lat`. Keep those matching columns out of the upload’s declared `fields`. If the same field also supplies a measurement, filter or grouping value, declare that attribute under a separate name. The transfer request itself takes neither `point_columns` nor the individual matching columns.
+
+#### Direct L3 transfers
+
+The editor flags plans without a direct L3 pair and keeps them editable. JSON includes **L3 Layer Names** and **L3 Targets** for translating library IDs. Check the release’s `GET /v1/meta` for availability before running a transfer.
+
+| Library source | Direct link targets | Direct area targets |
+| --- | --- | --- |
+| Point | TDM, OSM | — |
+| TMC (INRIX) | TDM | — |
+| Rhino (RHINO) | TDM, OSM | Corridor Tags |
+| TDM | OSM, Rhino | Cells, TAZs, Sub-Regions, Corridor Tags |
+| OSM | — | Cells, TAZs, Sub-Regions, Corridor Tags |
+
+#### Earlier operator migration
 
 Schema 67 converts L2A to L2Z, SUM to Quantity, AVG to Quality, INVAVG to Rate, CAT to Category, and MIN/MAX to Minimum/Maximum. Weighted variants retain their field or equation weight. Point Count By becomes Count with By. Existing IF expressions keep their LaTeX and aliases. An incomplete weight, a missing field, or multiple legacy grouping fields require review before saving. The editor preserves the previous groupings until the author chooses a single domain field or removes By.
 
@@ -173,6 +207,6 @@ per user-group/use-case assignment with the KPI name, overview description, note
 the performance areas scoped to that use case. Common Markdown decorations in a note are converted to readable plain
 text. User-group, use-case, performance-area, and note-presence filters also narrow the exported rows.
 
-In **Export Excel**, select **Source Conflations** to list each cited field’s transfer, one call per line. **Display Conflation** lists the OSM display transfer followed by each configured line-to-zone call. Each call identifies the layers, source value, and any weights, filter bindings, and grouping field. Both columns start unchecked and have blank cells where no transfer is configured.
+In **Export Excel**, select **Source Conflations** to list each cited field’s transfer, one call per line. **Display Conflation** lists the OSM display transfer followed by each configured line-to-zone call. Calls include applicable source values, point matching fields, zone overrides, weights, filter bindings and grouping fields. Both columns start unchecked and have blank cells where no transfer is configured.
 
 Scenario tags, scenario-dependent sources, and schema 45 migration behavior are documented in [docs/SCENARIOS.md](docs/SCENARIOS.md).

@@ -26,8 +26,8 @@ export type SpatialUnit = string;
 export const isSpatialUnit = (value: unknown): value is SpatialUnit =>
   typeof value === 'string';
 
-// Older readers discard cross-table contribution weights and Count share weights.
-export const CURRENT_SCHEMA_VERSION = 69 as const;
+// Older readers may drop point matching fields, zone choices and sharing overrides.
+export const CURRENT_SCHEMA_VERSION = 70 as const;
 
 export const linkNetworks = ['TDM', 'TMC', 'Rhino', 'OSM'] as const;
 export type LinkNetwork = typeof linkNetworks[number];
@@ -35,6 +35,11 @@ export type LinkNetwork = typeof linkNetworks[number];
 type TransferStatistic = 'QUANTITY' | 'QUALITY' | 'MINIMUM' | 'MAXIMUM' | 'CATEGORY' | 'COUNT';
 export type TransferOperatorId = `${'P2L' | 'L2L' | 'L2Z'}_${TransferStatistic}` | `${'L2L' | 'L2Z'}_RATE`;
 export type TransferField = { type: 'dataField'; dataSourceId: string; fieldId: string };
+export const pointHintKeys = ['highway', 'road_part', 'street_name', 'heading'] as const;
+export type PointHintKey = typeof pointHintKeys[number];
+export type PointHints = Partial<Record<PointHintKey, TransferField | null>>;
+export const targetZoneTypes = ['county', 'city', 'commissioner_precinct', 'unincorporated'] as const;
+export type TargetZoneType = typeof targetZoneTypes[number];
 export type TransferWeight = TransferField | { type: 'equation'; leftExpression: string };
 export type TransferFilterField = { field: TransferField; alias: string };
 export type TransferFilter = {
@@ -43,11 +48,17 @@ export type TransferFilter = {
   expression: string;
 };
 
-/** Omitted options are disabled. Null weights and empty By lists are unfinished choices.
+/** Null weights or matching fields and empty By lists are unfinished choices.
  * Multiple By fields can be retained from a legacy Count By until the author selects one. */
 export type TransferSelection = {
   operator?: TransferOperatorId;
   resultLatex?: string;
+  /** Optional structural columns for matching uploaded points to links. */
+  pointHints?: PointHints;
+  /** L2Z Quantity and Count share contributions across targets by default. */
+  targetSharing?: boolean;
+  /** Sub-Regions default to counties. */
+  targetZoneType?: TargetZoneType;
   /** Contribution on the source unit, or a named equation for a result transfer. */
   weight?: TransferWeight | null;
   /** Positive share weight on the target unit for Quantity and Count. */

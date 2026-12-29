@@ -1,15 +1,16 @@
 import {
   linkNetworks, spatialScaleKeys, type AreaTransfer, type DataSource, type SpatialScaleKey, type KpiDataFieldSource, type KpiMetric,
+  type PointHintKey, type TargetZoneType,
   type TransferField, type TransferFilter, type TransferSelection, type KpiPoolConfig, type LinkNetwork, type TransferOperatorId, type TransferWeight
 } from './types.js';
 import {
-  isLinkNetwork, isWeightField, matchesWeightLayer, operatorById, sourceTransferGroup, sourceTransferIssue, transferFilterIssue,
-  transferOptionsIssue, transferWeightLayers, type TransferGroup, type TransferLengthFlags, type TransferOperator
+  isLinkNetwork, isWeightField, matchesPointHint, matchesWeightLayer, operatorById, sourceTransferGroup, sourceTransferIssue, transferFilterIssue,
+  transferOptionsIssue, transferWeightLayers, zoneOptionsIssue, type TransferGroup, type TransferLengthFlags, type TransferOperator
 } from './sourceLinkTransfers.js';
 import { resolveTransferInput, transferInputIssue, type ResolvedTransferInput } from './transferInput.js';
 export {
   fieldKey, mapFilterIdentifiers, isLinkNetwork, isTransferOperatorId, sourceSpatialLabel, sourceTransferGroup, sourceTransferIssue, transferGroups, transferOperators,
-  matchesWeightLayer, transferWeightLayers, type TransferGroup, type TransferOperator, type WeightLayer
+  l3LayerNames, l3Targets, matchesPointHint, pointHintDefinitions, requiresDefaultSharing, matchesWeightLayer, transferWeightLayers, type TransferGroup, type TransferOperator, type WeightLayer
 } from './sourceLinkTransfers.js';
 export { defaultTransferInputLatex, resolveTransferInput, transferInputOptions, type TransferInputOption } from './transferInput.js';
 
@@ -48,6 +49,9 @@ function clearOperatorSelection<T extends TransferSelection>(transfer: T): T {
   delete next.operator;
   delete next.weight;
   delete next.targetWeights;
+  delete next.pointHints;
+  delete next.targetSharing;
+  delete next.targetZoneType;
   delete next.valueLengthProp;
   delete next.weightLengthProp;
   delete next.filter;
@@ -77,9 +81,13 @@ export function withBasicLinkNetwork(kpi: KpiMetric, network?: LinkNetwork): Kpi
 }
 
 function resultOptionsIssue(config: KpiPoolConfig, kpi: KpiMetric, transfer: AreaTransfer, operator: TransferOperator, scale?: SpatialScaleKey) {
-  return transferOptionsIssue(config, operator, transfer, transferWeightLayers(config, kpi.linkNetwork, scale ?? 'OSM'), undefined,
-    name => !!name.trim() && kpi.description.formulas.some(group => group.items.some(item => item.leftExpression.trim() === name.trim()))
-  ) ?? transferInputIssue(config, kpi, transfer.inputLatex);
+  const target = scale ?? 'OSM';
+  const layers = transferWeightLayers(config, kpi.linkNetwork, target);
+  const hasEquation = (name: string) => !!name.trim() && kpi.description.formulas.some(group =>
+    group.items.some(item => item.leftExpression.trim() === name.trim()));
+  return zoneOptionsIssue(operator, kpi.linkNetwork, target, transfer) ??
+    transferOptionsIssue(config, operator, transfer, layers, undefined, hasEquation) ??
+    (operator.source ? transferInputIssue(config, kpi, transfer.inputLatex) : undefined);
 }
 
 export const displayTransferIssue = (config: KpiPoolConfig, kpi: KpiMetric): string | undefined => {
@@ -143,7 +151,11 @@ export type TransferCall = TransferLengthFlags & {
   operator: TransferOperator['label'];
   target_layer: string;
   source_layer: string;
-  source: TransferValue;
+  source?: TransferValue;
+  /** Upload row bindings, separate from the attributes declared for the operator. */
+  point_columns?: Partial<Record<PointHintKey, TransferField>>;
+  target_zone_type?: TargetZoneType;
+  target_sharing?: boolean;
   weight?: TransferWeight;
   target_weights?: TransferField;
   filter?: TransferFilter;
@@ -151,25 +163,43 @@ export type TransferCall = TransferLengthFlags & {
 };
 
 export function createTransferCall(
-  operatorId: TransferOperatorId, target: string, source: string, value: TransferValue,
+  operatorId: TransferOperatorId, target: string, source: string, value?: TransferValue,
   selection: TransferSelection = {}
 ): TransferCall | undefined {
   const operator = operatorById.get(operatorId);
-  if (!operator || !target.trim() || !source.trim()) return;
-  const { weight, targetWeights, filter, by } = selection;
+  if (!operator || !target.trim() || !source.trim() || (operator.source && !value)) return;
+  if (zoneOptionsIssue(operator, source, target, selection)) return;
+  const { weight, filter, by, pointHints, targetZoneType, targetSharing } = selection;
+  const targetWeights = targetSharing === false ? undefined : selection.targetWeights;
   if (weight === null || (weight && !operator.optionalParameters.includes('weight'))) return;
   if (targetWeights === null || (targetWeights && !operator.optionalParameters.includes('target_weights'))) return;
   if ([weight, targetWeights].some(ref => ref?.type === 'dataField' && (!ref.dataSourceId.trim() || !ref.fieldId.trim()))) return;
   if (filter && transferFilterIssue(filter)) return;
   if (by && by.length !== 1) return;
-  if (value.type === 'dataField') {
+  const pointColumns: TransferCall['point_columns'] = {};
+  if (pointHints) {
+    if (!operator.optionalPointColumns) return;
+    for (const key of operator.optionalPointColumns) {
+      const ref = pointHints[key];
+      if (ref === undefined) continue;
+      if (!ref || ref.dataSourceId !== source || !ref.fieldId.trim()) return;
+      pointColumns[key] = ref;
+    }
+  }
+  if (operator.group === 'P2L' && value && (value.type !== 'dataField' || value.dataSourceId !== source)) return;
+  const citationTable = value?.type === 'dataField' ? value.dataSourceId : operator.group === 'P2L' ? source : undefined;
+  if (citationTable !== undefined) {
     const refs = [...(by ?? []), ...(filter?.fields.map(binding => binding.field) ?? [])];
-    if (weight?.type === 'equation' || (operator.group === 'P2L' && value.dataSourceId !== source)) return;
+    if (weight?.type === 'equation') return;
     // Weight fields have already been checked against their layers. Filter and By stay on the cited table.
-    if (refs.some(ref => ref.dataSourceId !== value.dataSourceId || !ref.fieldId.trim())) return;
+    if (refs.some(ref => ref.dataSourceId !== citationTable || !ref.fieldId.trim())) return;
   }
   return {
-    transfer_type: operator.group, operator: operator.label, target_layer: target, source_layer: source, source: value,
+    transfer_type: operator.group, operator: operator.label, target_layer: target, source_layer: source,
+    ...(operator.source && { source: value }),
+    ...(Object.keys(pointColumns).length && { point_columns: pointColumns }),
+    ...(targetZoneType && targetZoneType !== 'county' && { target_zone_type: targetZoneType }),
+    ...(targetSharing === false && { target_sharing: false }),
     ...(weight && { weight }), ...(targetWeights && { target_weights: targetWeights }),
     ...(filter && { filter }), ...(by && { by: by[0] }), ...transferLengthOverrides(operator, selection)
   };
@@ -185,7 +215,7 @@ export const sourceTransferCall = (config: KpiPoolConfig, source: KpiDataFieldSo
     { type: 'dataField', dataSourceId: table.id, fieldId: source.fieldId }, transfer);
 };
 
-/** A processing field cannot supply its own value, weight, grouping or filter binding. */
+/** A processing field cannot supply its own value, weight, matching, grouping or filter binding. */
 export function fieldInputConfig(config: KpiPoolConfig, owner: DataSource, fieldId: string): KpiPoolConfig {
   return { ...config, dataSources: config.dataSources.map(table => table.id === owner.id
     ? { ...table, fields: table.fields.filter(field => field.id !== fieldId) } : table) };
@@ -196,24 +226,25 @@ export const displayTransferCall = (config: KpiPoolConfig, kpi: KpiMetric): Tran
   const network = resultTransferNetwork(kpi, transfer);
   if (!transfer?.operator || !kpi.spatialScales.link.applicable || !kpi.spatialScales.link.isBasicUnit ||
     !network || network === 'OSM' || displayTransferIssue(config, kpi)) return;
-  const value = resolveTransferInput(config, kpi, transfer.inputLatex);
-  if (value) return createTransferCall(transfer.operator, 'OSM', network, value, transfer);
+  const value = operatorById.get(transfer.operator)?.source ? resolveTransferInput(config, kpi, transfer.inputLatex) : undefined;
+  return createTransferCall(transfer.operator, 'OSM', network, value, transfer);
 };
 
 export const areaTransferCall = (config: KpiPoolConfig, kpi: KpiMetric, scale: SpatialScaleKey): TransferCall | undefined => {
   const transfer = kpi.spatialScales[scale].areaTransfer;
   const network = resultTransferNetwork(kpi, transfer);
   if (!network || !transfer?.operator || areaTransferIssue(config, kpi, scale)) return;
-  const value = resolveTransferInput(config, kpi, transfer.inputLatex);
-  if (value) return createTransferCall(transfer.operator, scale, network, value, transfer);
+  const value = operatorById.get(transfer.operator)?.source ? resolveTransferInput(config, kpi, transfer.inputLatex) : undefined;
+  return createTransferCall(transfer.operator, scale, network, value, transfer);
 };
 
-/** Never turn a transfer into an unweighted, unfiltered or ungrouped one after losing a binding. */
+/** Keep broken bindings pending for review so losing a field cannot silently change the result. */
 function reconcileTransfer<T extends TransferSelection>(config: KpiPoolConfig, transfer: T, group: TransferGroup,
   source: KpiMetric | DataSource, scale?: SpatialScaleKey): T {
   const operator = transfer.operator && operatorById.get(transfer.operator);
   if (operator?.group !== group) {
     if (!transfer.operator && !transfer.filter && transfer.weight === undefined && !transfer.by && transfer.targetWeights === undefined &&
+      !transfer.pointHints && transfer.targetSharing === undefined && !transfer.targetZoneType &&
       transfer.valueLengthProp === undefined && transfer.weightLengthProp === undefined) return transfer;
     return clearOperatorSelection(transfer);
   }
@@ -223,7 +254,19 @@ function reconcileTransfer<T extends TransferSelection>(config: KpiPoolConfig, t
   const sourceField = (ref: TransferField) => config.dataSources.find(t => t.id === ref.dataSourceId &&
     ('fields' in source ? t.id === source.id : matchesWeightLayer(t, layers.contribution)))
     ?.fields.find(f => f.id === ref.fieldId);
-  const { weight, targetWeights, filter, by } = transfer;
+  const { weight, targetWeights, filter, by, pointHints } = transfer;
+  if (pointHints && operator.optionalPointColumns && Object.keys(pointHints).length) {
+    for (const key of operator.optionalPointColumns) {
+      const ref = pointHints[key];
+      if (!ref) continue;
+      const selected = sourceField(ref);
+      if (!selected || !matchesPointHint(key, selected)) updated.pointHints = { ...updated.pointHints, [key]: null };
+    }
+  } else {
+    delete updated.pointHints;
+  }
+  if (operator.targetSharingDefault === undefined || transfer.targetSharing !== false) delete updated.targetSharing;
+  if (scale !== 'subRegion' || transfer.targetZoneType === 'county') delete updated.targetZoneType;
   if (!operator.optionalParameters.includes('weight')) delete updated.weight;
   else if (weight && (weight.type === 'dataField' ? !isWeightField(config, layers.contribution, weight)
     : 'fields' in source || !source.description.formulas.some(group => group.items.some(item => item.leftExpression.trim() === weight.leftExpression.trim())))) updated.weight = null;
@@ -238,6 +281,7 @@ function reconcileTransfer<T extends TransferSelection>(config: KpiPoolConfig, t
   if (flags.value_length_prop === undefined) delete updated.valueLengthProp;
   if (flags.weight_length_prop === undefined) delete updated.weightLengthProp;
   return updated.weight === weight && updated.targetWeights === targetWeights && updated.filter === filter && updated.by === by &&
+    updated.pointHints === pointHints && updated.targetSharing === transfer.targetSharing && updated.targetZoneType === transfer.targetZoneType &&
     updated.valueLengthProp === transfer.valueLengthProp && updated.weightLengthProp === transfer.weightLengthProp ? transfer : updated;
 }
 

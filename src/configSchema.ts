@@ -6,14 +6,17 @@ import { defaultSpatialScaleDefinitions, spatialScaleDefinitionKeys, sourceTable
 import { sourceTableUnit } from './types.js';
 import { migrateParcelTerminology } from './parcelTerminology.js';
 import { normalizeScenarioNames, reconcileKpiScenarios, migrateScenarioDecoration, scenarioBaseFromLatex, scenarioLatex } from './scenarios.js';
-import { isLinkNetwork, isTransferOperatorId, mapTransferExpressions, reconcileLinkTransfers, sourceTransferIssue } from './linkTransfers.js';
+import { areaTransferIssue, isLinkNetwork, isTransferOperatorId, mapTransferExpressions, reconcileLinkTransfers, requiresDefaultSharing, sourceTransferIssue } from './linkTransfers.js';
 import { networkQualifiedLatex, sourceTransferSymbols, uniqueTransferLatex } from './sourceTransferSymbols.js';
 import { z } from 'zod';
 import { sourceStatuses, fieldStatus } from './sourceStatus.js';
 import {
   CURRENT_SCHEMA_VERSION,
   linkNetworks,
+  pointHintKeys,
+  targetZoneTypes,
   type AreaTransfer,
+  type PointHints,
   type TransferFilter,
   type TransferField,
   type LinkTransfer,
@@ -81,12 +84,16 @@ const formulaItemSchema = z.object({
 });
 
 const transferFieldSchema = z.object({ type: z.literal('dataField'), dataSourceId: z.string(), fieldId: z.string() });
+const targetZoneTypeSchema = z.enum(targetZoneTypes);
 const transferWeightSchema = z.discriminatedUnion('type', [
   transferFieldSchema, z.object({ type: z.literal('equation'), leftExpression: z.string().trim().min(1) })
 ]);
 const operatorSelectionSchema = z.object({
   operator: z.custom<TransferOperatorId>(isTransferOperatorId).optional(),
   resultLatex: z.string().optional(),
+  pointHints: z.record(z.enum(pointHintKeys), transferFieldSchema.nullable()).optional(),
+  targetSharing: z.boolean().optional(),
+  targetZoneType: targetZoneTypeSchema.optional(),
   weight: transferWeightSchema.nullable().optional(),
   targetWeights: transferFieldSchema.nullable().optional(),
   valueLengthProp: z.boolean().optional(),
@@ -146,6 +153,18 @@ const repairTransferSelection = (raw: Record<string, unknown>, tableId?: string)
     ...(isTransferOperatorId(operator) ? { operator } : {}),
     ...(typeof raw.resultLatex === 'string' ? { resultLatex: raw.resultLatex } : {})
   };
+  if (isRecord(raw.pointHints)) {
+    const hints: PointHints = {};
+    for (const key of pointHintKeys) {
+      if (!(key in raw.pointHints)) continue;
+      const ref = transferFieldSchema.safeParse(raw.pointHints[key]);
+      hints[key] = ref.success ? ref.data : null;
+    }
+    if (Object.keys(hints).length) selection.pointHints = hints;
+  }
+  if (typeof raw.targetSharing === 'boolean') selection.targetSharing = raw.targetSharing;
+  const zone = targetZoneTypeSchema.safeParse(raw.targetZoneType);
+  if (zone.success) selection.targetZoneType = zone.data;
   if ((old && old[2].endsWith('W')) || raw.weight !== undefined) selection.weight = weight.success ? weight.data : null;
   if (raw.targetWeights !== undefined) selection.targetWeights = target.success ? target.data : null;
   if (typeof raw.valueLengthProp === 'boolean') selection.valueLengthProp = raw.valueLengthProp;
@@ -2893,8 +2912,16 @@ function migrateTransferSelections(config: KpiPoolConfig): KpiPoolConfig {
   return { ...config, kpis };
 }
 
-function reportTransferMigrationIssues(config: KpiPoolConfig, warnings: string[]) {
+function reportTransferMigrationIssues(config: KpiPoolConfig, warnings: string[], version: number) {
+  if (version >= 70) return;
   for (const kpi of config.kpis) {
+    // Keep previously allowed share weights visible for review instead of silently changing the plan.
+    const corridor = kpi.spatialScales.corridor.areaTransfer;
+    if (requiresDefaultSharing(kpi.linkNetwork, 'corridor') && corridor?.targetWeights !== undefined) {
+      const issue = areaTransferIssue(config, kpi, 'corridor');
+      if (issue) warnings.push(`KPI “${kpi.name || kpi.id}”, ${config.spatialScaleDefinitions.corridor.name} aggregation. ${issue}`);
+    }
+    if (version >= TRANSFER_SELECTION_SCHEMA_VERSION) continue;
     for (const source of kpi.sources) {
       if (source.type !== 'dataField' || !source.transfer) continue;
       const issue = sourceTransferIssue(config, source);
@@ -2923,7 +2950,8 @@ export const repairConfig = (input: unknown): RepairResult => {
 
   // Existing singleton networks remain valid. Only v58 and earlier need the TDM migration.
   const compatibleUpgrade = inputSchemaVersion >= 58 && inputSchemaVersion < CURRENT_SCHEMA_VERSION && isRecord(migratedInput);
-  // v68 length overrides and v69 weight choices use the existing v67 transfer bindings.
+  // v68–70 use the v67 bindings. Missing v70 options retain coordinate-only matching,
+  // shared targets and the default county layer, even if field names match hint keys.
   const needsTransferMigration = !Number.isFinite(inputSchemaVersion) || inputSchemaVersion < TRANSFER_SELECTION_SCHEMA_VERSION;
   const candidate = compatibleUpgrade ? { ...migratedInput, schemaVersion: CURRENT_SCHEMA_VERSION } : migratedInput;
   let current = isCurrentKpiPoolConfig(candidate) ? candidate : undefined;
@@ -2934,7 +2962,7 @@ export const repairConfig = (input: unknown): RepairResult => {
     const config = kpis.every((kpi, index) => kpi === migrated.kpis[index]) ? migrated : { ...migrated, kpis };
     const warnings = compatibleUpgrade ? [`Upgraded schema version ${inputSchemaVersion} to ${CURRENT_SCHEMA_VERSION}.`] : [];
     const reconciled = reconcileLinkTransfers(config, warnings);
-    if (needsTransferMigration) reportTransferMigrationIssues(reconciled, warnings);
+    reportTransferMigrationIssues(reconciled, warnings, inputSchemaVersion);
     return { config: inputSchemaVersion < TRANSFER_EQUATIONS_SCHEMA_VERSION ? migrateSourceTransferSymbols(reconciled) : reconciled, warnings };
   }
 
@@ -3235,7 +3263,7 @@ export const repairConfig = (input: unknown): RepairResult => {
   const linkConfig = reconcileLinkTransfers(needsLinkMigration ? migrateLinkNetworks(repaired) : repaired, warnings);
   const needsSymbolMigration = !Number.isFinite(inputSchemaVersion) || inputSchemaVersion < TRANSFER_EQUATIONS_SCHEMA_VERSION;
   const reconciled = needsSymbolMigration ? migrateSourceTransferSymbols(linkConfig) : linkConfig;
-  if (needsTransferMigration) reportTransferMigrationIssues(reconciled, warnings);
+  reportTransferMigrationIssues(reconciled, warnings, inputSchemaVersion);
   const parsed = kpiPoolConfigSchema.safeParse(reconciled);
   if (!parsed.success) {
     warnings.push('The repaired configuration still had validation issues; preserved the repaired data for review.');
