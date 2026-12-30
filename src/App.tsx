@@ -98,7 +98,7 @@ import { operatorById, pointHintDefinitions, sourceSpatialUnit } from './sourceL
 import { NetworkBadge, TransferBadges, TransferTypeBadge } from './TransferBadges';
 import { effectiveKpiSources, transferFieldDependencies } from './kpiSourceDependencies';
 import {
-  areaTransferIssue, displayTransferCall, fieldInputConfig, mapEquationWeight, mapTransferExpressions, reconcileLinkTransfers, resolveTransferInput,
+  areaTransferIssue, displayTransferCall, effectiveAreaTransfer, fieldInputConfig, mapEquationWeight, mapTransferExpressions, reconcileLinkTransfers, resolveTransferInput,
   sourceSpatialLabel, sourceTransferIssue, supportsAreaTransfer, transferLengthSummary, withBasicLinkNetwork
 } from './linkTransfers';
 import { linkConfigurationIssue } from './linkConfigurationIssue';
@@ -2277,7 +2277,6 @@ function SpatialScaleBadges({
     const by = transfer.by?.map(fieldName).filter(Boolean).join(', ');
     const length = transferLengthSummary(operator, transfer);
     return <><span className="scale-operator-label">{operator.group === 'L2L' && 'via '}<TransferBadges operator={operator} /></span>{weightLabel && <> ({operator.optionalParameters.includes('target_weights') ? 'contribution weight' : 'weight'} {weightLabel})</>}
-      {transfer.targetZoneType && <> · {transfer.targetZoneType.replace(/_/g, ' ')}</>}
       {transfer.targetSharing === false ? <> · Independent zones</> : transfer.targetWeights && <> · Share weight {fieldName(transfer.targetWeights)}</>}
       {length && <> · {length}</>}
       {transfer.filter && <> · Filter <TransferFilterPreview filter={transfer.filter} parts={transferFilterParts(kpi, transfer.filter)} /></>}{by && <> · By {by}</>}</>;
@@ -2330,7 +2329,7 @@ function SpatialScaleBadges({
             {value.areaTransfer
               ? <div className="scale-operator-summary" title={issue ?? transferTitle}>
                   {issue ? <AlertTriangle size={11} aria-label={issue} /> : null}
-                  <div className="scale-transfer-method">{describeOperator(value.areaTransfer)}</div>
+                  <div className="scale-transfer-method">{describeOperator(effectiveAreaTransfer(scale, value.areaTransfer))}</div>
                   {!issue && previewResult(value.areaTransfer)}
                 </div>
               : <InteractiveFormulaPreview config={config} kpi={kpi} item={spatialScaleFormulaItem(config, scale, value)} onSemanticTarget={onSemanticTarget} />}

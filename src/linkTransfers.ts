@@ -1,6 +1,6 @@
 import {
   linkNetworks, spatialScaleKeys, type AreaTransfer, type DataSource, type SpatialScaleKey, type KpiDataFieldSource, type KpiMetric,
-  type PointHintKey, type TargetZoneType,
+  type PointHintKey,
   type TransferField, type TransferFilter, type TransferSelection, type KpiPoolConfig, type LinkNetwork, type TransferOperatorId, type TransferWeight
 } from './types.js';
 import {
@@ -107,6 +107,15 @@ export const supportsAreaTransfer = (kpi: BasicNetworkSelection & Pick<KpiMetric
   return scale !== 'link' && target.applicable && !target.isBasicUnit && link.applicable && link.isBasicUnit && !!kpi.linkNetwork;
 };
 
+/** Keep legacy settings in the library, but never restrict or split a Sub-Region transfer by them. */
+export function effectiveAreaTransfer(target: string, transfer: AreaTransfer, operatorId = transfer.operator): AreaTransfer {
+  if (target !== 'subRegion') return transfer;
+  const { targetZoneType, targetWeights, targetSharing, ...independent } = transfer;
+  return operatorId && operatorById.get(operatorId)?.targetSharingDefault !== undefined
+    ? { ...independent, targetSharing: false }
+    : independent;
+}
+
 export const areaTransferIssue = (config: KpiPoolConfig, kpi: KpiMetric, scale: SpatialScaleKey): string | undefined => {
   const transfer = kpi.spatialScales[scale].areaTransfer;
   if (!transfer) return;
@@ -115,7 +124,7 @@ export const areaTransferIssue = (config: KpiPoolConfig, kpi: KpiMetric, scale: 
   if (!network) return `Choose a new area transfer for ${kpi.linkNetwork} Link.`;
   const operator = transfer.operator && operatorById.get(transfer.operator);
   if (!operator || operator.group !== 'L2Z') return 'Choose a link-to-zone operator.';
-  return resultOptionsIssue(config, kpi, transfer, operator, scale);
+  return resultOptionsIssue(config, kpi, effectiveAreaTransfer(scale, transfer), operator, scale);
 };
 
 /** Keep pre-v68 calls unchanged and never attach a length flag to a target share weight. */
@@ -154,7 +163,6 @@ export type TransferCall = TransferLengthFlags & {
   source?: TransferValue;
   /** Upload row bindings, separate from the attributes declared for the operator. */
   point_columns?: Partial<Record<PointHintKey, TransferField>>;
-  target_zone_type?: TargetZoneType;
   target_sharing?: boolean;
   weight?: TransferWeight;
   target_weights?: TransferField;
@@ -168,8 +176,9 @@ export function createTransferCall(
 ): TransferCall | undefined {
   const operator = operatorById.get(operatorId);
   if (!operator || !target.trim() || !source.trim() || (operator.source && !value)) return;
+  if (operator.group === 'L2Z') selection = effectiveAreaTransfer(target, selection, operatorId);
   if (zoneOptionsIssue(operator, source, target, selection)) return;
-  const { weight, filter, by, pointHints, targetZoneType, targetSharing } = selection;
+  const { weight, filter, by, pointHints, targetSharing } = selection;
   const targetWeights = targetSharing === false ? undefined : selection.targetWeights;
   if (weight === null || (weight && !operator.optionalParameters.includes('weight'))) return;
   if (targetWeights === null || (targetWeights && !operator.optionalParameters.includes('target_weights'))) return;
@@ -198,7 +207,6 @@ export function createTransferCall(
     transfer_type: operator.group, operator: operator.label, target_layer: target, source_layer: source,
     ...(operator.source && { source: value }),
     ...(Object.keys(pointColumns).length && { point_columns: pointColumns }),
-    ...(targetZoneType && targetZoneType !== 'county' && { target_zone_type: targetZoneType }),
     ...(targetSharing === false && { target_sharing: false }),
     ...(weight && { weight }), ...(targetWeights && { target_weights: targetWeights }),
     ...(filter && { filter }), ...(by && { by: by[0] }), ...transferLengthOverrides(operator, selection)
@@ -265,8 +273,9 @@ function reconcileTransfer<T extends TransferSelection>(config: KpiPoolConfig, t
   } else {
     delete updated.pointHints;
   }
-  if (operator.targetSharingDefault === undefined || transfer.targetSharing !== false) delete updated.targetSharing;
-  if (scale !== 'subRegion' || transfer.targetZoneType === 'county') delete updated.targetZoneType;
+  if (scale === 'subRegion' && operator.targetSharingDefault !== undefined) updated.targetSharing = false;
+  else if (operator.targetSharingDefault === undefined || transfer.targetSharing !== false) delete updated.targetSharing;
+  if (scale !== 'subRegion') delete updated.targetZoneType;
   if (!operator.optionalParameters.includes('weight')) delete updated.weight;
   else if (weight && (weight.type === 'dataField' ? !isWeightField(config, layers.contribution, weight)
     : 'fields' in source || !source.description.formulas.some(group => group.items.some(item => item.leftExpression.trim() === weight.leftExpression.trim())))) updated.weight = null;

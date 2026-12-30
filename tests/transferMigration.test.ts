@@ -51,15 +51,19 @@ function bindings(config: KpiPoolConfig) {
   };
 }
 
-test('v69 upgrades without inferring matching fields or rewriting Count, weights, grouping or equations', () => {
+test('v69 upgrades leave Sub-Region type unspecified and disable sharing without changing bindings', () => {
   const config = fixture();
   const old = { ...config, schemaVersion: 69 };
+  const expected = structuredClone(config);
+  bindings(expected).area.targetSharing = false;
   const upgraded = repairConfig(old);
   assert.equal(upgraded.config.schemaVersion, CURRENT_SCHEMA_VERSION);
   assert.ok(upgraded.warnings.some(warning => warning.includes('Upgraded schema version 69')));
-  assert.deepEqual(upgraded.config, config);
+  assert.deepEqual(upgraded.config, expected);
   const forcedRepair = repairConfig({ ...old, kpis: [{ ...old.kpis[0], status: 'invalid' }] });
-  assert.deepEqual(bindings(forcedRepair.config), bindings(config));
+  assert.deepEqual(bindings(forcedRepair.config), bindings(expected));
+  const saved = JSON.parse(JSON.stringify(prepareForExport(upgraded.config)));
+  assert.deepEqual(bindings(repairConfig(saved).config).area, bindings(expected).area);
   assert.equal(repairConfig(upgraded.config).config, upgraded.config);
 });
 
@@ -97,6 +101,6 @@ test('malformed matching fields stay unfinished alongside valid hints during ful
   assert.deepEqual(bindings(repaired).citation.pointHints, {
     highway: null, road_part: null, street_name: point('street_name'), heading: null
   });
-  assert.deepEqual(bindings(repaired).area, bindings(fixture()).area);
+  assert.deepEqual(bindings(repaired).area, { ...bindings(fixture()).area, targetSharing: false });
   assert.deepEqual(bindings(repairConfig(prepareForExport(repaired)).config), bindings(repaired));
 });

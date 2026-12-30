@@ -1,4 +1,4 @@
-import { resultTransferNetwork, supportsAreaTransfer } from './linkTransfers.js';
+import { effectiveAreaTransfer, resultTransferNetwork, supportsAreaTransfer } from './linkTransfers.js';
 import { fieldKey } from './sourceLinkTransfers.js';
 import { pointHintKeys, spatialScaleKeys, type KpiMetric, type KpiSourceItem, type TransferWeight, type TransferSelection } from './types.js';
 
@@ -39,7 +39,7 @@ export function transferFieldDependencies(kpi: SourceSelection) {
     const basicScale = { spatialScales, linkNetwork: kpi.linkNetwork };
     for (const key of spatialScaleKeys) {
       const transfer = spatialScales[key]?.areaTransfer;
-      if (transfer && supportsAreaTransfer(basicScale, key) && resultTransferNetwork(kpi, transfer)) collect(transfer);
+      if (transfer && supportsAreaTransfer(basicScale, key) && resultTransferNetwork(kpi, transfer)) collect(effectiveAreaTransfer(key, transfer));
     }
   }
   return [...fields.values()];

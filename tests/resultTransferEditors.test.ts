@@ -12,7 +12,7 @@ import { groupLabelLatex } from '../src/transferGrouping.ts';
 import { latexReplacer } from '../src/globalDefinitions.ts';
 import { uniqueTransferLatex } from '../src/sourceTransferSymbols.ts';
 import * as transfers from '../src/linkTransfers.ts';
-import { linkNetworks, targetZoneTypes, type AreaTransfer, type KpiDataFieldSource, type ResultLinkTransfer, type SpatialScaleKey } from '../src/types.ts';
+import { linkNetworks, type AreaTransfer, type KpiDataFieldSource, type ResultLinkTransfer, type SpatialScaleKey } from '../src/types.ts';
 
 // Exercise the editor callbacks before mounting the browser-specific popover and search controls.
 const source = readFileSync(new URL('../src/LinkTransferEditors.tsx', import.meta.url), 'utf8');
@@ -21,7 +21,7 @@ const compiled = ts.transpileModule(components + '\n({AreaTransferEditor, Displa
   compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React }
 }).outputText;
 const editors = runInNewContext(compiled, {
-  ...badges, ...transfers, React, linkNetworks, targetZoneTypes, ArrowRight: 'svg', TransferOperatorPicker: 'operator-picker', TransferInputPicker: 'input-picker',
+  ...badges, ...transfers, React, linkNetworks, ArrowRight: 'svg', TransferOperatorPicker: 'operator-picker', TransferInputPicker: 'input-picker',
   groupLabelLatex, latexReplacer, uniqueTransferLatex, transferFilterParts, decorateFilterLatex, renderFormulaMarkup, Filter: 'svg', Layers: 'svg', useRef: () => ({ current: null }), useEffect: () => {},
   useState: (initial: unknown) => [initial, () => {}], ChevronRight: 'svg', useId: () => 'panel', ChevronDown: 'svg', Plus: 'svg', X: 'svg'
 });
@@ -84,6 +84,7 @@ function fixture() {
       issues: transferIssues(nodes), operator: inputs.find(node => node.type === 'operator-picker'),
       sharing: inputs.find(node => node.props.type === 'checkbox'),
       addShare: inputs.find(node => node.props['aria-label'] === 'Add share weight'),
+      removeShare: inputs.find(node => node.props['aria-label'] === 'Remove share weight'),
       toggle: (label: string) => inputs.find(node => node.props['aria-label'] === label).props.onClick(),
       weight: inputs.find(node => node.props.label === 'Weight' || node.props.label === 'Contribution weight'),
       share: inputs.find(node => node.props.label === 'Share weight'), length: lengthSettings(inputs)
@@ -229,28 +230,49 @@ test('native OSM has no display transfer and still supports area transfers', () 
   assert.equal(kpi.displayTransfer, undefined);
 });
 
-test('Count hides the saved input, and sharing and zone choices follow the operator and scale', () => {
+test('Sub-Region uses independent zones without type or sharing controls, even for legacy settings', () => {
   const { kpi, render } = fixture();
-  kpi.linkNetwork = 'OSM';
   const zone = kpi.spatialScales.subRegion;
   zone.applicable = true;
-  zone.areaTransfer = { operator: 'L2Z_COUNT', inputLatex: 'trips' };
+  const legacy = { operator: 'L2Z_COUNT', inputLatex: 'trips', targetZoneType: 'city', targetSharing: true,
+    targetWeights: { type: 'dataField', dataSourceId: 'zones', fieldId: 'share' } } as const;
+  zone.areaTransfer = legacy;
   const current = () => render(true, 'subRegion');
+  const checkControls = () => {
+    const { network, sharing, addShare, removeShare, share } = current();
+    assert.equal(network, undefined);
+    assert.equal(sharing, undefined);
+    assert.equal(addShare, undefined);
+    assert.equal(removeShare, undefined);
+    assert.equal(share, undefined);
+  };
+  checkControls();
+  for (const id of ['L2Z_QUANTITY', 'L2Z_QUALITY', 'L2Z_COUNT'] as const) {
+    current().operator.props.onChange(transfers.transferOperators.find(op => op.id === id));
+    checkControls();
+    assert.equal(zone.areaTransfer.operator, id);
+    assert.equal(zone.areaTransfer.targetSharing, id === 'L2Z_QUALITY' ? undefined : false);
+    if (id === 'L2Z_COUNT') assert.equal(current().input, undefined);
+    else assert.equal(current().input.props.inputLatex, 'trips');
+  }
+});
+
+test('TAZ sharing remains optional and OSM corridors only allow default sharing', () => {
+  const { kpi, render } = fixture();
+  kpi.linkNetwork = 'OSM';
+  const zone = kpi.spatialScales.taz;
+  zone.areaTransfer = { operator: 'L2Z_COUNT', inputLatex: 'trips' };
+  const current = () => render(true);
   assert.equal(current().input, undefined);
   assert.equal(current().sharing.props.checked, true);
   assert.ok(current().addShare);
-  current().network.props.onChange({ currentTarget: { value: 'city' } });
   current().sharing.props.onChange({ currentTarget: { checked: false } });
   assert.equal(current().addShare, undefined);
   assert.equal(zone.areaTransfer.targetSharing, false);
-  assert.equal(zone.areaTransfer.targetZoneType, 'city');
   current().operator.props.onChange(transfers.transferOperators.find(op => op.id === 'L2Z_QUALITY'));
   assert.equal(current().input.props.inputLatex, 'trips');
   assert.equal(current().sharing, undefined);
   assert.equal(zone.areaTransfer.targetSharing, undefined);
-  assert.equal(zone.areaTransfer.targetZoneType, 'city');
-  current().network.props.onChange({ currentTarget: { value: 'county' } });
-  assert.equal(zone.areaTransfer.targetZoneType, undefined);
 
   const corridor = kpi.spatialScales.corridor;
   corridor.applicable = true;

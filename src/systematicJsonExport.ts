@@ -1,13 +1,12 @@
 import {
   linkNetworks,
   spatialScaleKeys,
-  targetZoneTypes,
   type KpiDataFieldSource,
   type KpiMetric,
   type KpiPoolConfig
 } from './types';
 import { effectiveKpiSources } from './kpiSourceDependencies.js';
-import { areaTransferCall, displayTransferCall, l3LayerNames, l3Targets, pointHintDefinitions, sourceTransferCall, supportsAreaTransfer, transferGroups, transferOperators } from './linkTransfers.js';
+import { areaTransferCall, displayTransferCall, effectiveAreaTransfer, l3LayerNames, l3Targets, pointHintDefinitions, sourceTransferCall, supportsAreaTransfer, transferGroups, transferOperators } from './linkTransfers.js';
 import { sourceTransferSymbols } from './sourceTransferSymbols.js';
 import { sourceTransferDimensions, transferResultDimensions } from './transferGrouping.js';
 
@@ -39,7 +38,6 @@ export const buildSystematicJsonExport = (config: KpiPoolConfig, kpis: readonly 
       'L3 Layer Names': l3LayerNames,
       'L3 Targets': l3Targets,
       'Point Matching Fields': pointHintDefinitions,
-      'Sub-Region Types': targetZoneTypes,
       'Spatial Scales': spatialScaleKeys.map((id) => ({ id, label: config.spatialScaleDefinitions[id].name, latex: config.spatialScaleDefinitions[id].latex })),
       'Generic Spatial Units': [{ id: 'zone', label: config.spatialScaleDefinitions.zone.name, latex: config.spatialScaleDefinitions.zone.latex }, { id: 'point', label: 'Point', latex: 'Point' }],
       'Performance Areas': config.enums.performanceArea,
@@ -85,7 +83,7 @@ export const buildSystematicJsonExport = (config: KpiPoolConfig, kpis: readonly 
         if (!supportsAreaTransfer(kpi, key)) return [key, equation];
         return [key, {
           applicable: scale.applicable, isBasicUnit: scale.isBasicUnit,
-          areaTransfer: { ...areaTransfer, resultDimensions: transferResultDimensions(config, areaTransfer), call: areaTransferCall(config, kpi, key) }
+          areaTransfer: { ...effectiveAreaTransfer(key, areaTransfer), resultDimensions: transferResultDimensions(config, areaTransfer), call: areaTransferCall(config, kpi, key) }
         }];
       })),
       'Performance Areas': unique([

@@ -110,7 +110,7 @@ All methods require `Authorization: Bearer <KPI_LIBRARY_SECRET>`. Responses use 
 
 ## Schema compatibility
 
-`CURRENT_SCHEMA_VERSION` in [`src/types.ts`](src/types.ts) is the authoritative schema version. Schema 70 adds optional point matching fields, zone sharing and Sub-Region types. Older transfers keep their bindings. Points initially use coordinates alone, zones share overlapping contributions and Sub-Regions use counties. A field named `heading` or `highway` remains an ordinary attribute until explicitly selected. Count keeps any saved input symbol for switching operators, but omits the value from exported calls.
+`CURRENT_SCHEMA_VERSION` in [`src/types.ts`](src/types.ts) is the authoritative schema version. Schema 70 adds optional point matching fields and zone sharing. Older transfers keep their bindings. Points initially use coordinates alone. A field named `heading` or `highway` remains an ordinary attribute until explicitly selected. Count keeps any saved input symbol for switching operators, but omits the value from exported calls.
 
 An older OSM-to-Corridor share weight is retained for review. The upgrade warning identifies the KPI. Remove that weight in Spatial Scales before saving, since L3 requires default sharing for OSM corridor tags. A matching field that disappears, moves away from the citation or changes to an incompatible type also needs review. Choose a replacement or select **None**.
 
@@ -167,8 +167,8 @@ Select an optional argument to add it and select it again to remove it. All oper
 - **Filter** binds source fields to aliases in one SQL-like expression, for example `CrashSeverity = 'Fatal' AND Year >= 2020`. The library checks bindings and records the expression for downstream use.
 - **By** chooses one domain field on the source layer and produces a result per domain option. Referenced table fields contribute to KPI readiness and dependency tracking.
 - **Share weight** identifies a positive numeric target field for Quantity and Count. P2L combines the target weights with the service’s directional snap weights and normalizes the products per point. Even without matching fields, the service may split a point between directions using traffic volume or lane count.
-- **Share across overlapping zones** applies to L2Z Quantity and Count. By default, each covered metre contributes once. Turn sharing off to give each zone its own intersecting fraction, including overlaps. The library retains a selected share weight but omits it from calls and dependencies while sharing is off.
-- **Sub-region type** chooses county (default), city, commissioner precinct or unincorporated. The override becomes `target_zone_type` on the L3 upload.
+- **Sub-Regions** always leave the type unspecified. L2Z Quantity and Count automatically use `target_sharing=false` so each zone receives its own intersecting fraction, including overlaps. Older library snapshots may retain a type or share weight. KPI Pool ignores both in transfer plans and dependencies. The receiving L3 service determines which boundaries it uses when `target_zone_type` is omitted.
+- **Share across overlapping zones** applies to L2Z Quantity and Count on other area scales. By default, each covered metre contributes once. Where supported, turn sharing off to give each zone its own intersecting fraction. The library retains a selected share weight but omits it from calls and dependencies while sharing is off.
 - **Length settings** controls `value_length_prop` on L2L Quantity (default true) and Quality (default false). The `weight_length_prop` option defaults to false for weighted L2L and L2Z Quality, Rate and Category.
 
 #### Point matching fields

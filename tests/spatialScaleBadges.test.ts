@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { badges } from './transferBadges.ts';
 import { createBlankConfig, createBlankKpi } from '../src/configSchema.ts';
-import { areaTransferIssue, displayTransferCall, transferLengthSummary } from '../src/linkTransfers.ts';
+import { areaTransferIssue, displayTransferCall, effectiveAreaTransfer, transferLengthSummary } from '../src/linkTransfers.ts';
 import { operatorById } from '../src/sourceLinkTransfers.ts';
 import { spatialScaleKeys } from '../src/types.ts';
 
@@ -18,7 +18,7 @@ const compiled = ts.transpileModule(`${component}\nSpatialScaleBadges;`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React }
 }).outputText;
 const SpatialScaleBadges = runInNewContext(compiled, {
-  ...badges, React, spatialScaleKeys, displayTransferCall, areaTransferIssue, operatorById, transferLengthSummary,
+  ...badges, React, spatialScaleKeys, displayTransferCall, areaTransferIssue, effectiveAreaTransfer, operatorById, transferLengthSummary,
   InteractiveFormulaPreview: ({ item }: { item: { rightExpression: string } }) => React.createElement('math', null, item.rightExpression)
 });
 
@@ -90,6 +90,17 @@ test('brief summaries show readable unweighted operators alongside their existin
   assert.match(text(), /TDM Link to OSM Link via L2L Quantity\s*x_o\/100/);
   assert.match(text(), /TAZ\s*L2Z Quality\s*x_t/);
   assert.doesNotMatch(text(), /L2L_|L2Z_|\(weight /);
+});
+
+test('Sub-Region summaries show independent zones without a type or share weight', () => {
+  const { kpi, text } = fixture();
+  const scale = kpi.spatialScales.subRegion;
+  scale.applicable = true;
+  scale.areaTransfer = { operator: 'L2Z_COUNT' };
+  assert.match(text(), /Sub-Region\s*L2Z Count · Independent zones/);
+  const summary = text();
+  scale.areaTransfer = { operator: 'L2Z_COUNT', targetZoneType: 'city', targetSharing: true, targetWeights: null };
+  assert.equal(text(), summary);
 });
 
 test('both transfer summaries show the selected weight field by its current name', () => {

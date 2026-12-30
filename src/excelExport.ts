@@ -317,7 +317,6 @@ function formatExcelTransfer(call: TransferCall, context: ExcelTransferContext, 
   const { tables } = context;
   const layer = transfer_type === 'P2L' ? tables.get(source_layer)?.name || source_layer : source_layer;
   const args = [`target_layer=${areaName ?? target_layer}`, `source_layer=${layer}`];
-  if (call.target_zone_type) args.push(`target_zone_type=${call.target_zone_type}`);
   if (call.point_columns) {
     const bindings = Object.entries(call.point_columns).map(([key, field]) => `${key}=${fieldName(tables, field)}`);
     args.push(`point_columns=[${bindings.join(', ')}]`);

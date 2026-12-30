@@ -55,9 +55,9 @@ export type TransferSelection = {
   resultLatex?: string;
   /** Optional structural columns for matching uploaded points to links. */
   pointHints?: PointHints;
-  /** L2Z Quantity and Count share contributions across targets by default. */
+  /** L2Z Quantity and Count use independent Sub-Regions and default to sharing elsewhere. */
   targetSharing?: boolean;
-  /** Sub-Regions default to counties. */
+  /** Retained for older library snapshots. Sub-Region plans always leave the type unspecified. */
   targetZoneType?: TargetZoneType;
   /** Contribution on the source unit, or a named equation for a result transfer. */
   weight?: TransferWeight | null;

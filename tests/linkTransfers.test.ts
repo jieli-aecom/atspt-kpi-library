@@ -147,21 +147,44 @@ test('Count ignores saved transfer inputs and preserves them for a later operato
   assert.match(displayTransferIssue(saved, metric)!, /transfer input/);
 });
 
-test('zone type and sharing overrides respect the target, default sharing and OSM corridor restrictions', () => {
+test('Sub-Region calls omit type and share weights and disable sharing only where supported', () => {
+  for (const operator of transferOperators.filter(op => op.group === 'L2Z')) {
+    const source = ref('model', 'flow');
+    const expected = {
+      transfer_type: 'L2Z', operator: operator.label, source_layer: 'TDM', target_layer: 'subRegion',
+      ...(operator.source && { source }),
+      ...(['Quantity', 'Count'].includes(operator.label) && { target_sharing: false })
+    };
+    assert.deepEqual(createTransferCall(operator.id, 'subRegion', 'TDM', source), expected);
+    assert.deepEqual(createTransferCall(operator.id, 'subRegion', 'TDM', source, {
+      targetZoneType: 'county', targetWeights: null, targetSharing: true
+    }), expected);
+  }
+});
+
+test('Sub-Region plans ignore legacy settings without deleting stored types or share weights', () => {
   const { config, kpi } = fixture();
   kpi.linkNetwork = 'OSM';
-  config.dataSources.push(table('counties', 'Sub-Region'), table('roads', 'Corridor'));
+  config.dataSources.push(table('counties', 'Sub-Region'));
   const targetWeights = ref('counties', 'v');
   const zone = kpi.spatialScales.subRegion;
   zone.applicable = true;
-  zone.areaTransfer = { operator: 'L2Z_COUNT', targetWeights, targetSharing: false, targetZoneType: 'city' };
-  assert.deepEqual(areaTransferCall(config, kpi, 'subRegion'), {
-    transfer_type: 'L2Z', operator: 'Count', source_layer: 'OSM', target_layer: 'subRegion', target_zone_type: 'city', target_sharing: false
-  });
-  zone.areaTransfer.targetZoneType = 'county';
-  zone.areaTransfer.targetSharing = true;
-  const normalized = reconcileLinkTransfers(config).kpis[0].spatialScales.subRegion.areaTransfer;
-  assert.deepEqual(normalized, { operator: 'L2Z_COUNT', targetWeights });
+  for (const targetZoneType of ['city', 'county'] as const) {
+    zone.areaTransfer = { operator: 'L2Z_COUNT', targetWeights, targetSharing: true, targetZoneType };
+    assert.deepEqual(areaTransferCall(config, kpi, 'subRegion'), {
+      transfer_type: 'L2Z', operator: 'Count', source_layer: 'OSM', target_layer: 'subRegion', target_sharing: false
+    });
+    const normalized = reconcileLinkTransfers(config);
+    assert.deepEqual(normalized.kpis[0].spatialScales.subRegion.areaTransfer, { ...zone.areaTransfer, targetSharing: false });
+    assert.equal(reconcileLinkTransfers(normalized), normalized);
+    assert.equal(zone.areaTransfer.targetSharing, true);
+  }
+});
+
+test('OSM corridor transfers require default sharing and reject Sub-Region settings', () => {
+  const { config, kpi } = fixture();
+  kpi.linkNetwork = 'OSM';
+  config.dataSources.push(table('roads', 'Corridor'));
   const corridor = kpi.spatialScales.corridor;
   corridor.applicable = true;
   corridor.areaTransfer = { operator: 'L2Z_QUANTITY', targetWeights: ref('roads', 'v') };

@@ -91,6 +91,28 @@ test('turning off target sharing suspends the stored share field as a dependency
   assert.equal(sourceStatus(config, kpi), 'Unavailable');
 });
 
+test('Sub-Region ignores legacy share dependencies before repair and keeps contribution weights', () => {
+  const { config, kpi } = fixture();
+  config.dataSources.push({ id: 'zones', name: 'Zones', spatialUnit: 'Sub-Region', fieldGroups: [], fields: [field('share', 'Unavailable')] });
+  config.dataSources[1].fields.push(field('volume'));
+  const share = weight('zones', 'share');
+  const contribution = weight('model', 'volume');
+  const zone = kpi.spatialScales.subRegion;
+  zone.applicable = true;
+  for (const operator of ['L2Z_COUNT', 'L2Z_QUANTITY'] as const) {
+    zone.areaTransfer = { operator, weight: contribution, targetWeights: share };
+    assert.deepEqual(traceKpiSupport(config, share), []);
+    assert.ok(traceKpiSupport(config, contribution)[0].direct);
+    assert.equal(sourceStatus(config, kpi), 'Stand-In');
+    const transfer = buildSystematicJsonExport(config, [kpi]).KPIs[0]['Spatial Scales'].subRegion.areaTransfer;
+    assert.equal(transfer.targetSharing, false);
+    assert.equal(transfer.call.target_sharing, false);
+    assert.deepEqual(transfer.call.weight, contribution);
+    assert.ok(!('targetWeights' in transfer));
+    assert.ok(!('target_weights' in transfer.call));
+  }
+});
+
 test('schema 68 upgrades preserve weights, and both weight roles survive reload, JSON and Excel', () => {
   const { config, kpi } = fixture();
   const original = { targetNetwork: 'TDM' as const, operator: 'L2L_QUANTITY' as const, valueLengthProp: false,
@@ -248,7 +270,7 @@ test('Excel and JSON export all chosen arguments and dependencies on sources and
   assert.equal(cellText(await conflationSheet(moved, ['displayConflation']), 'A4').split('by=other-model.mode').length, 3);
 });
 
-test('point upload bindings and zone settings reach the JSON and Excel plans, without a Count value', async () => {
+test('JSON and Excel retain point bindings and export Sub-Region Count without legacy type or sharing options', async () => {
   const { config, kpi } = fixture();
   config.dataSources.push({ id: 'points', name: 'Crashes', spatialUnit: 'Point', fieldGroups: [],
     fields: [field('n'), field('bearing'), { ...field('road'), dataType: 'text' }] });
@@ -257,8 +279,9 @@ test('point upload bindings and zone settings reach the JSON and Excel plans, wi
     transfer: { operator: 'P2L_COUNT', targetNetwork: 'TDM', pointHints } };
   kpi.sources = [source];
   config.dataSources[1].fields[0].sources = [source];
-  kpi.spatialScales.subRegion = { ...kpi.spatialScales.subRegion, applicable: true,
-    areaTransfer: { operator: 'L2Z_COUNT', targetSharing: false, targetZoneType: 'commissioner_precinct' } };
+  const legacy = { operator: 'L2Z_COUNT', targetSharing: true, targetZoneType: 'commissioner_precinct',
+    targetWeights: weight('zones', 'share') } as const;
+  kpi.spatialScales.subRegion = { ...kpi.spatialScales.subRegion, applicable: true, areaTransfer: legacy };
   const report = buildSystematicJsonExport(config, [kpi]);
   const definitions = report['Domain Definitions'];
   assert.equal(definitions['L3 Layer Names'].TMC, 'INRIX');
@@ -270,7 +293,12 @@ test('point upload bindings and zone settings reach the JSON and Excel plans, wi
     Point: ['TDM', 'OSM'], TMC: ['TDM', 'OSM', ...zones], Rhino: ['TDM', 'OSM', ...zones],
     TDM: ['OSM', 'Rhino', ...zones], OSM: zones
   });
-  assert.deepEqual(definitions['Sub-Region Types'], ['county', 'city', 'commissioner_precinct', 'unincorporated']);
+  assert.ok(!('Sub-Region Types' in definitions));
+  const area = report.KPIs[0]['Spatial Scales'].subRegion.areaTransfer;
+  assert.deepEqual(JSON.parse(JSON.stringify(area)), {
+    operator: 'L2Z_COUNT', targetSharing: false,
+    call: { transfer_type: 'L2Z', operator: 'Count', target_layer: 'subRegion', source_layer: 'TDM', target_sharing: false }
+  });
   assert.equal(definitions['Point Matching Fields'].heading.type, 'number');
   const primary = report.KPIs[0].Source[0];
   const processing = report['Data Sources'][1].fields[0].sources![0];
@@ -282,7 +310,7 @@ test('point upload bindings and zone settings reach the JSON and Excel plans, wi
   }
   const sheet = await conflationSheet(config, ['sourceConflations', 'displayConflation']);
   assert.equal(cellText(sheet, 'A4'), 'P2L_COUNT(target_layer=TDM, source_layer=Crashes, point_columns=[highway=Crashes.road, heading=Crashes.bearing])');
-  assert.ok(cellText(sheet, 'B4').endsWith('L2Z_COUNT(target_layer=Sub-Region, source_layer=TDM, target_zone_type=commissioner_precinct, target_sharing=false)'));
+  assert.ok(cellText(sheet, 'B4').endsWith('L2Z_COUNT(target_layer=Sub-Region, source_layer=TDM, target_sharing=false)'));
 });
 
 test('optional Excel columns export named P2L and L2L arguments for each source citation and scenario', async () => {
