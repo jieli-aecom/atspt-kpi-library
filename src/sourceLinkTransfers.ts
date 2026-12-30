@@ -18,7 +18,7 @@ export const l3LayerNames = {
 const l3ZoneTargets = ['cell', 'taz', 'subRegion', 'region', 'corridor'] as const;
 export const l3Targets: Record<LinkNetwork | 'Point', readonly (LinkNetwork | SpatialScaleKey)[]> = {
   Point: ['TDM', 'OSM'],
-  TMC: ['TDM', 'OSM'], // L3 routes INRIX to OSM through TDM in a single request.
+  TMC: ['TDM', 'OSM', ...l3ZoneTargets], // L3 routes INRIX to OSM through TDM in a single request.
   Rhino: ['TDM', 'OSM', ...l3ZoneTargets],
   TDM: ['OSM', 'Rhino', ...l3ZoneTargets],
   OSM: l3ZoneTargets

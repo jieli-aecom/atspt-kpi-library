@@ -267,7 +267,7 @@ test('point upload bindings and zone settings reach the JSON and Excel plans, wi
   assert.equal(definitions['L3 Layer Names'].region, 'Region');
   const zones = ['cell', 'taz', 'subRegion', 'region', 'corridor'];
   assert.deepEqual(definitions['L3 Targets'], {
-    Point: ['TDM', 'OSM'], TMC: ['TDM', 'OSM'], Rhino: ['TDM', 'OSM', ...zones],
+    Point: ['TDM', 'OSM'], TMC: ['TDM', 'OSM', ...zones], Rhino: ['TDM', 'OSM', ...zones],
     TDM: ['OSM', 'Rhino', ...zones], OSM: zones
   });
   assert.deepEqual(definitions['Sub-Region Types'], ['county', 'city', 'commissioner_precinct', 'unincorporated']);

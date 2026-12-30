@@ -191,7 +191,7 @@ The editor flags pairs that L3 cannot handle in one request and keeps those plan
 | Library source | Link targets | Area targets |
 | --- | --- | --- |
 | Point | TDM, OSM | — |
-| TMC (INRIX) | TDM, OSM via TDM | — |
+| TMC (INRIX) | TDM, OSM via TDM | Cells, TAZs, Sub-Regions, Region, Corridor Tags (in development) |
 | Rhino (RHINO) | TDM, OSM | Cells, TAZs, Sub-Regions, Region, Corridor Tags |
 | TDM | OSM, Rhino | Cells, TAZs, Sub-Regions, Region, Corridor Tags |
 | OSM | — | Cells, TAZs, Sub-Regions, Region, Corridor Tags |

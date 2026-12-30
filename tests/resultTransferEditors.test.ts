@@ -199,23 +199,22 @@ test('TMC sources offer OSM directly and still flag Rhino as plan only', () => {
   assert.match(transferIssues(render())[0], /no direct transfer from TMC to Rhino/);
 });
 
-test('L3 supports TMC display and additional area transfers while TMC to Region remains a plan', () => {
+test('TMC display and all link-to-zone transfers render without warnings', () => {
   const { kpi, render } = fixture();
   kpi.linkNetwork = 'TMC';
   kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_COUNT' };
   const display = render();
   assert.ok(display.editor);
   assert.deepEqual(display.issues, []);
-  for (const network of ['Rhino', 'TDM', 'OSM', 'TMC'] as const) {
+  for (const network of linkNetworks) {
     kpi.linkNetwork = network;
-    for (const scale of ['cell', 'taz', 'subRegion', 'region'] as const) {
+    for (const scale of ['cell', 'taz', 'subRegion', 'region', 'corridor'] as const) {
       const zone = kpi.spatialScales[scale];
       zone.applicable = true;
       zone.areaTransfer = { operator: 'L2Z_COUNT' };
       const { editor, issues } = render(true, scale);
       assert.ok(editor);
-      if (network === 'TMC') assert.match(issues[0], /no direct transfer from TMC/);
-      else assert.deepEqual(issues, [], `${network} to ${scale}`);
+      assert.deepEqual(issues, [], `${network} to ${scale}`);
     }
   }
 });
