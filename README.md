@@ -184,17 +184,17 @@ Every P2L operator can use any subset of the following fields from the cited Poi
 
 The P2L plan’s `source_layer` identifies the local point table. Omit `source_layer` on the actual L3 upload. Copy the `point_columns` bindings into the upload rows alongside `id`, `lon` and `lat`. Keep those matching columns out of the upload’s declared `fields`. If the same field also supplies a measurement, filter or grouping value, declare that attribute under a separate name. The transfer request itself takes neither `point_columns` nor the individual matching columns.
 
-#### Direct L3 transfers
+#### Supported L3 transfers
 
-The editor flags plans without a direct L3 pair and keeps them editable. JSON includes **L3 Layer Names** and **L3 Targets** for translating library IDs. Check the release’s `GET /v1/meta` for availability before running a transfer.
+The editor flags pairs that L3 cannot handle in one request and keeps those plans editable. JSON includes **L3 Layer Names** and **L3 Targets** for translating library IDs. Check the release’s `GET /v1/meta` for availability before running a transfer.
 
-| Library source | Direct link targets | Direct area targets |
+| Library source | Link targets | Area targets |
 | --- | --- | --- |
 | Point | TDM, OSM | — |
-| TMC (INRIX) | TDM | — |
-| Rhino (RHINO) | TDM, OSM | Corridor Tags |
-| TDM | OSM, Rhino | Cells, TAZs, Sub-Regions, Corridor Tags |
-| OSM | — | Cells, TAZs, Sub-Regions, Corridor Tags |
+| TMC (INRIX) | TDM, OSM via TDM | — |
+| Rhino (RHINO) | TDM, OSM | Cells, TAZs, Sub-Regions, Region, Corridor Tags |
+| TDM | OSM, Rhino | Cells, TAZs, Sub-Regions, Region, Corridor Tags |
+| OSM | — | Cells, TAZs, Sub-Regions, Region, Corridor Tags |
 
 #### Earlier operator migration
 

@@ -5374,8 +5374,6 @@ h1 {
   z-index: 10000;
   display: flex;
   flex-direction: column;
-  width: min(760px, calc(100vw - 64px));
-  max-height: min(620px, calc(100vh - 150px));
   overflow: hidden;
   overscroll-behavior: contain;
   border: 1px solid #bdcbd2;
@@ -5384,6 +5382,32 @@ h1 {
   box-shadow: 0 16px 42px rgba(18, 30, 42, 0.22);
   padding: 10px;
   text-align: left;
+}
+
+.source-editor-popover {
+  height: 100%;
+}
+
+@media (min-width: 700px) {
+  .source-editor-popover {
+    display: grid;
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    grid-template-rows: auto auto minmax(0, 1fr);
+    grid-template-areas:
+      "heading heading"
+      "scenarios scenarios"
+      "picker selected";
+    column-gap: 12px;
+  }
+
+  .source-editor-popover > .source-filter-heading { grid-area: heading; }
+  .source-editor-popover > .scenario-name-inputs { grid-area: scenarios; }
+  .source-editor-popover > .source-picker-section { grid-area: picker; }
+  .source-editor-popover > .selected-source-section {
+    grid-area: selected;
+    max-height: none;
+    margin: 0;
+  }
 }
 
 .source-header-filter .source-filter-trigger {
@@ -5426,6 +5450,24 @@ h1 {
 .source-filter-popover .source-picker-section { flex: 1 1 auto; max-height: none; margin: 0; scroll-padding-top: var(--source-picker-toolbar-height, 100px); }
 .source-picker-toolbar { display: contents; }
 .source-filter-popover .source-picker-toolbar { display: grid; gap: 6px; position: sticky; top: 0; z-index: 1; background: white; padding-bottom: 8px; }
+
+@media (min-width: 700px) and (min-height: 480px) {
+  .source-editor-popover .source-picker-section {
+    scroll-padding-top: var(--source-picker-toolbar-height, 100px);
+  }
+  .source-editor-popover .source-picker-toolbar {
+    display: grid;
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: white;
+  }
+  .source-editor-popover .source-scope-buttons button {
+    gap: 4px;
+    padding-inline: 6px;
+    font-size: 11px;
+  }
+}
 
 .source-table-quick-picker { min-width: 0; margin: 3px 0 9px; }
 .source-table-quick-input { display: flex; align-items: center; gap: 6px; border: 1px solid #bdcbd2; border-radius: 5px; padding: 5px 7px; background: #fff; color: #627887; }
@@ -5537,6 +5579,7 @@ h1 {
 
 .source-table-group-picker {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 5px;
   margin-bottom: 8px;
 }
@@ -5612,6 +5655,12 @@ h1 {
   font-size: 10.5px;
 }
 
+.source-editor-popover .source-table-group-buttons strong,
+.source-editor-popover .source-table-buttons button.source-table-button > span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .source-table-group-buttons small {
   color: #70808a;
   font-size: 9px;
@@ -5678,6 +5727,8 @@ h1 {
 
 .source-scope-panel {
   display: grid;
+  min-width: 0;
+  overflow-wrap: anywhere;
   grid-auto-rows: max-content;
   align-content: start;
   gap: 3px;
@@ -5806,7 +5857,7 @@ h1 {
 
 .custom-source-panel {
   display: grid;
-  grid-template-columns: minmax(150px, 0.8fr) minmax(170px, 1fr) minmax(80px, 0.5fr) auto;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: end;
   gap: 7px;
   border: 1px solid #d8e1e5;
@@ -5829,9 +5880,10 @@ h1 {
 }
 
 .selected-source-section {
+  container-type: inline-size;
   flex: 0 1 auto;
   min-height: 0;
-  max-height: 240px;
+  max-height: min(240px, 38vh);
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -5846,10 +5898,10 @@ h1 {
 
 .source-picker-section {
   display: grid;
-  flex: 0 1 auto;
+  grid-template-columns: minmax(0, 1fr);
+  flex: 1 1 0;
   align-content: start;
   min-height: 0;
-  max-height: 310px;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -5873,12 +5925,14 @@ h1 {
 
 .selected-source-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   margin-top: 6px;
 }
 
 .selected-source-group {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
   border: 1px solid #dce5e8;
   border-radius: 7px;
@@ -6726,11 +6780,26 @@ h1 {
   justify-self: start;
 }
 
-@media (max-width: 600px) {
-  .selected-source-row.is-scenario-pair {
-    grid-template-columns: minmax(0, 1fr) 24px 24px;
+@container (max-width: 570px) {
+  .selected-source-term > strong {
+    flex-wrap: wrap;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
-  .selected-source-row.is-scenario-pair > .selected-source-term {
+  .selected-source-row:not(.has-transfer) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 24px 24px;
+  }
+  .selected-source-row:not(.has-transfer) > :is(.selected-source-term, .selected-source-custom-name) {
+    grid-column: 1 / 3;
+    grid-row: 1;
+  }
+  .selected-source-row:not(.has-transfer) > button {
+    grid-row: 1;
+  }
+  .selected-source-row:not(.has-transfer) > .source-latex-preview {
+    grid-column: 2 / -1;
+  }
+  .selected-source-row:not(.has-transfer) > .selected-source-scenarios {
     grid-column: 1 / -1;
   }
 }
@@ -7317,8 +7386,7 @@ h1 {
   .variable-row,
   .value-enum-row,
   .data-source-field-heading,
-  .data-source-field-row,
-  .selected-source-row {
+  .data-source-field-row {
     grid-template-columns: 1fr;
   }
 
@@ -7635,6 +7703,7 @@ h1 {
 
 .kpi-scenario-tag { display: block; margin-top: 0; padding: 2px 5px; border: 1px solid #cbd5e1; border-radius: 5px; background: #f1f5f9; color: #475569; font-size: 11px; max-width: 140px; }
 .scenario-name-inputs { display: flex; gap: 12px; padding: 8px 12px; }
+.scenario-name-inputs > .field { min-width: 0; }
 .source-summary-dimension-badge { font-weight: 400; }
 
 .field-source-summary-row {

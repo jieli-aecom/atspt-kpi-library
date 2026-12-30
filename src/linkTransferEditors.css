@@ -178,8 +178,8 @@
 /* Let authors see the filter expression while editing a source in the popover. */
 .selected-source-section:has(.link-transfer-body) {
   overflow-anchor: none;
-  max-height: min(420px, 55vh);
-  flex-shrink: 0.35;
+  max-height: none;
+  flex: 1.25 1 0;
 }
 
 .selected-source-section .selected-source-list {
@@ -197,6 +197,7 @@
 .selected-source-row.has-transfer > .selected-source-term {
   grid-column: 1;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   overflow: hidden;

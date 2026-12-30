@@ -12,7 +12,7 @@ import { groupLabelLatex } from '../src/transferGrouping.ts';
 import { latexReplacer } from '../src/globalDefinitions.ts';
 import { uniqueTransferLatex } from '../src/sourceTransferSymbols.ts';
 import * as transfers from '../src/linkTransfers.ts';
-import { linkNetworks, targetZoneTypes, type AreaTransfer, type KpiDataFieldSource, type ResultLinkTransfer } from '../src/types.ts';
+import { linkNetworks, targetZoneTypes, type AreaTransfer, type KpiDataFieldSource, type ResultLinkTransfer, type SpatialScaleKey } from '../src/types.ts';
 
 // Exercise the editor callbacks before mounting the browser-specific popover and search controls.
 const source = readFileSync(new URL('../src/LinkTransferEditors.tsx', import.meta.url), 'utf8');
@@ -33,6 +33,11 @@ function elements(tree: any, result: any[] = []) {
     elements((child.props as { children?: React.ReactNode }).children, result);
   });
   return result;
+}
+
+function transferIssues(nodes: any[]) {
+  return nodes.filter(node => node.props.className === 'link-transfer-issue')
+    .map(node => React.Children.toArray(node.props.children).join(''));
 }
 
 function lengthSettings(inputs: any[]) {
@@ -65,7 +70,7 @@ function fixture() {
     tag: '', leftExpression: 'trips', formula: 'trips = 1', rightExpression: '1', generalExplanation: '', terms: []
   }] }];
   config.kpis = [kpi];
-  const render = (area = false, scale: 'taz' | 'subRegion' | 'corridor' = 'taz') => {
+  const render = (area = false, scale: SpatialScaleKey = 'taz') => {
     const editor = area ? editors.AreaTransferEditor({
       config, kpi, scale, onChange: (value: AreaTransfer) => { kpi.spatialScales[scale].areaTransfer = value; }
     }) : editors.DisplayTransferEditor({
@@ -76,7 +81,7 @@ function fixture() {
     const inputs = controls ? elements(controls.type(controls.props)) : [];
     return {
       editor, network: nodes.find(node => node.type === 'select'), input: nodes.find(node => node.type === 'input-picker'),
-      operator: inputs.find(node => node.type === 'operator-picker'),
+      issues: transferIssues(nodes), operator: inputs.find(node => node.type === 'operator-picker'),
       sharing: inputs.find(node => node.props.type === 'checkbox'),
       addShare: inputs.find(node => node.props['aria-label'] === 'Add share weight'),
       toggle: (label: string) => inputs.find(node => node.props['aria-label'] === label).props.onClick(),
@@ -176,6 +181,44 @@ for (const group of ['L2L', 'L2Z'] as const) {
     else assert.deepEqual(kpi.spatialScales.taz.areaTransfer, {});
   });
 }
+
+test('TMC sources offer OSM directly and still flag Rhino as plan only', () => {
+  const { config, kpi } = fixture();
+  const citation: KpiDataFieldSource = {
+    type: 'dataField', id: 'counts', dataSourceId: 'TMC', fieldId: 'w', latex: 'n',
+    transfer: { targetNetwork: 'OSM', operator: 'L2L_COUNT' }
+  };
+  const render = () => elements(editors.SourceTransferEditor({ config, kpi, source: citation }));
+  const nodes = render();
+  const label = (network: string) => React.Children.toArray(nodes.find(node =>
+    node.type === 'option' && node.props.value === network).props.children).join('');
+  assert.equal(label('OSM'), 'OSM Link');
+  assert.match(label('Rhino'), /plan only/);
+  assert.deepEqual(transferIssues(nodes), []);
+  citation.transfer!.targetNetwork = 'Rhino';
+  assert.match(transferIssues(render())[0], /no direct transfer from TMC to Rhino/);
+});
+
+test('L3 supports TMC display and additional area transfers while TMC to Region remains a plan', () => {
+  const { kpi, render } = fixture();
+  kpi.linkNetwork = 'TMC';
+  kpi.displayTransfer = { targetNetwork: 'OSM', operator: 'L2L_COUNT' };
+  const display = render();
+  assert.ok(display.editor);
+  assert.deepEqual(display.issues, []);
+  for (const network of ['Rhino', 'TDM', 'OSM', 'TMC'] as const) {
+    kpi.linkNetwork = network;
+    for (const scale of ['cell', 'taz', 'subRegion', 'region'] as const) {
+      const zone = kpi.spatialScales[scale];
+      zone.applicable = true;
+      zone.areaTransfer = { operator: 'L2Z_COUNT' };
+      const { editor, issues } = render(true, scale);
+      assert.ok(editor);
+      if (network === 'TMC') assert.match(issues[0], /no direct transfer from TMC/);
+      else assert.deepEqual(issues, [], `${network} to ${scale}`);
+    }
+  }
+});
 
 test('native OSM has no display transfer and still supports area transfers', () => {
   const { kpi, render } = fixture();

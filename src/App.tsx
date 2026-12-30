@@ -7137,29 +7137,23 @@ function KpiSourceEditor({
     event.preventDefault();
     event.stopPropagation();
   };
+  const isFilter = Boolean(filterMode);
   const updatePopoverPosition = useCallback((renderedHeight?: number) => {
     const anchor = controlRef.current?.querySelector<HTMLElement>(':scope > .cell-enum-trigger');
     if (!anchor) return;
     const rect = anchor.getBoundingClientRect();
     const viewportMargin = 12;
     const anchorGap = 6;
-    const width = Math.max(0, Math.min(760, window.innerWidth - viewportMargin * 2));
-    const maxHeight = Math.min(620, Math.max(0, window.innerHeight - viewportMargin * 2));
+    const width = Math.max(0, Math.min(isFilter ? 760 : 1280, window.innerWidth - viewportMargin * 2));
+    const maxHeight = Math.min(isFilter ? 620 : 720, Math.max(0, window.innerHeight - viewportMargin * 2));
     const height = Math.min(renderedHeight ?? maxHeight, maxHeight);
     const left = Math.max(viewportMargin, Math.min(rect.left, window.innerWidth - width - viewportMargin));
     const spaceBelow = window.innerHeight - rect.bottom - anchorGap - viewportMargin;
     const spaceAbove = rect.top - anchorGap - viewportMargin;
-    let top: number;
-    if (spaceBelow >= height) {
-      top = rect.bottom + anchorGap;
-    } else if (spaceAbove >= height) {
-      top = rect.top - anchorGap - height;
-    } else {
-      const preferredTop = spaceBelow >= spaceAbove
-        ? rect.bottom + anchorGap
-        : rect.top - anchorGap - height;
-      top = Math.max(viewportMargin, Math.min(preferredTop, window.innerHeight - viewportMargin - height));
-    }
+    const preferredTop = spaceBelow >= height || spaceBelow >= spaceAbove
+      ? rect.bottom + anchorGap
+      : rect.top - anchorGap - height;
+    const top = Math.max(viewportMargin, Math.min(preferredTop, window.innerHeight - viewportMargin - height));
     setPopoverPosition((current) => {
       const next = { top, left, width, maxHeight };
       return current
@@ -7170,7 +7164,7 @@ function KpiSourceEditor({
         ? current
         : next;
     });
-  }, []);
+  }, [isFilter]);
   useEffect(() => {
     if (!openOnTransientHighlight || !transientHighlightedSource) return;
     setOpen(true);
@@ -7213,15 +7207,16 @@ function KpiSourceEditor({
   useLayoutEffect(() => {
     const popover = popoverRef.current;
     if (!open || !popoverPosition || !popover) return undefined;
+    const scroller = sourcePickerSectionRef.current;
+    const toolbar = scroller?.querySelector<HTMLElement>('.source-picker-toolbar');
     const updateForRenderedSize = () => {
       updatePopoverPosition(popover.getBoundingClientRect().height);
-      const scroller = sourcePickerSectionRef.current;
-      const toolbar = scroller?.querySelector<HTMLElement>('.source-picker-toolbar');
       if (scroller && toolbar) scroller.style.setProperty('--source-picker-toolbar-height', `${toolbar.getBoundingClientRect().height + 6}px`);
     };
     updateForRenderedSize();
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(updateForRenderedSize);
     observer?.observe(popover);
+    if (toolbar) observer?.observe(toolbar);
     return () => observer?.disconnect();
   }, [open, popoverPosition?.maxHeight, popoverPosition?.width, updatePopoverPosition]);
   useEffect(() => {
@@ -7323,14 +7318,17 @@ function KpiSourceEditor({
       if (!scroller || !tablePickerPanel) return;
       const scrollerRect = scroller.getBoundingClientRect();
       const tablePickerRect = tablePickerPanel.getBoundingClientRect();
-      const toolbarHeight = filterMode ? scroller.querySelector('.source-picker-toolbar')?.getBoundingClientRect().height ?? 0 : 0;
+      const toolbarHeight = scroller.querySelector('.source-picker-toolbar')?.getBoundingClientRect().height ?? 0;
+      // Keep nearby table categories visible when the first few fields already fit.
+      if (!isFilter && tablePickerRect.top >= scrollerRect.top + toolbarHeight &&
+        tablePickerRect.top + Math.min(tablePickerRect.height, 200) <= scrollerRect.bottom) return;
       scroller.scrollTo({
         top: Math.max(0, scroller.scrollTop + tablePickerRect.top - scrollerRect.top - toolbarHeight - 6),
         behavior: 'smooth'
       });
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [selectedDataSource?.id, open, Boolean(popoverPosition)]);
+  }, [selectedDataSource?.id, open, Boolean(popoverPosition), isFilter]);
   const groupedPickerDataSourceIds = new Set(config.dataSourceGroups.flatMap((group) => group.itemIds));
   const ungroupedPickerDataSources = config.dataSources.filter((source) => !groupedPickerDataSourceIds.has(source.id));
   const pickerDataSourceGroups = config.dataSourceGroups
@@ -7586,6 +7584,13 @@ function KpiSourceEditor({
       </section>
     );
   };
+  const fieldSearch = tablesScopeActive ? <SourceFieldQuickPicker config={config} sources={kpi.sources} fieldOwner={fieldOwner} onToggle={toggleDataField}
+    tableFilter={filterMode ? { selected: filterMode.tables, onToggle: toggleFilterTable } : undefined} /> : null;
+  const chooseScope = (scope: string) => {
+    setPickerScope(current => current === scope ? 'tables' : scope);
+    setQuery('');
+    sourcePickerSectionRef.current?.scrollTo({ top: 0 });
+  };
   return (
     <div className={`kpi-source-control ${compact ? 'is-compact' : ''}`} ref={controlRef} onClick={stopSourceControlClick}>
       <button className={`cell-enum-trigger ${filterMode ? 'source-filter-trigger' : ''}`} type="button" aria-label={filterMode ? 'Filter by sources and field flags' : undefined} aria-expanded={open} onClick={() => {
@@ -7618,7 +7623,7 @@ function KpiSourceEditor({
           />
           <div
             data-preserve-source-library-state={fieldOwner ? true : undefined}
-            className={`popup-surface kpi-source-popover ${filterMode ? 'source-filter-popover' : ''}`}
+            className={`popup-surface kpi-source-popover ${isFilter ? 'source-filter-popover' : 'source-editor-popover'}`}
             ref={popoverRef}
             role="dialog"
             aria-label={filterMode ? 'Source filters' : fieldOwner ? "Field sources" : "KPI sources"}
@@ -7629,10 +7634,11 @@ function KpiSourceEditor({
             onPointerDown={stopSourcePopoverPointerEvent}
             onPointerUp={stopSourcePopoverPointerEvent}
           >
-          <div className="popover-title source-filter-heading"><span>{filterMode ? 'Source filters' : fieldOwner ? 'Field sources' : 'KPI sources'}</span>{filterMode ? <>
-            <button className="text-action" type="button" disabled={!sourceFilterCount && !filterMode.flags.length && !filterMode.status} onClick={filterMode.onClear}>Clear filters</button>
-            <button className="mini-icon-button" type="button" aria-label="Close source filters" onClick={() => setOpen(false)}><X size={14} /></button>
-          </> : null}</div>
+          <div className="popover-title source-filter-heading">
+            <span>{filterMode ? 'Source filters' : fieldOwner ? 'Field sources' : 'KPI sources'}</span>
+            {filterMode && <button className="text-action" type="button" disabled={!sourceFilterCount && !filterMode.flags.length && !filterMode.status} onClick={filterMode.onClear}>Clear filters</button>}
+            <button className="mini-icon-button" type="button" aria-label={isFilter ? 'Close source filters' : 'Close source picker'} onClick={() => setOpen(false)}><X size={14} /></button>
+          </div>
           {!fieldOwner && kpi.scenarioType === 'Inter-Scenario' ? <div className="scenario-name-inputs">{kpi.scenarioNames.map((name, slot) => <label className="field" key={slot}><span>Scenario {slot + 1}</span><DebouncedInput value={name} aria-label={`Scenario ${slot + 1} name`} onValueChange={(value) => {
             const names = normalizeScenarioNames(kpi.scenarioNames.map((entry, index) => index === slot ? value : entry));
             const updated = reconcileKpiScenarios(config, { ...kpi, scenarioNames: names });
@@ -7728,20 +7734,21 @@ function KpiSourceEditor({
                   </section>
                 ) : null}
               </div>
-            ) : <span className="selected-source-empty">No sources selected. Open a picker below to add one.</span>}
+            ) : <span className="selected-source-empty">No sources selected.</span>}
           </section>}
           <section className="source-picker-section" ref={sourcePickerSectionRef}>
             <div className="source-picker-toolbar">
-            <div className="popover-title source-picker-title">{filterMode ? 'Source library' : 'Add sources'}</div>
-            <div className="source-scope-buttons" aria-label="Add source from">
-              <button className={tablesScopeActive ? 'is-active' : ''} type="button" aria-expanded={tablesScopeActive} onClick={() => { setPickerScope('tables'); setQuery(''); }}><Table2 size={12} aria-hidden="true" />Tables<ChevronDown size={11} className={tablesScopeActive ? 'rotate' : ''} /></button>
-              {!fieldOwner ? <button className={!fieldOwner && pickerScope === 'kpis' ? 'is-active' : ''} type="button" aria-expanded={pickerScope === 'kpis'} onClick={() => { setPickerScope((current) => current === 'kpis' ? 'tables' : 'kpis'); setQuery(''); }}><Gauge size={12} aria-hidden="true" />Other KPIs<ChevronDown size={11} className={!fieldOwner && pickerScope === 'kpis' ? 'rotate' : ''} /></button> : null}
-              <button className={pickerScope === 'lookups' ? 'is-active' : ''} type="button" aria-expanded={pickerScope === 'lookups'} onClick={() => { setPickerScope((current) => current === 'lookups' ? 'tables' : 'lookups'); setQuery(''); }}><BookOpen size={12} aria-hidden="true" />Lookups<ChevronDown size={11} className={pickerScope === 'lookups' ? 'rotate' : ''} /></button>
-              <button className={pickerScope === 'variables' ? 'is-active' : ''} type="button" aria-expanded={pickerScope === 'variables'} onClick={() => { setPickerScope((current) => current === 'variables' ? 'tables' : 'variables'); setQuery(''); }}><VariableIcon size={12} aria-hidden="true" />Constants<ChevronDown size={11} className={pickerScope === 'variables' ? 'rotate' : ''} /></button>
-              <button className={pickerScope === 'custom' ? 'is-active' : ''} type="button" aria-expanded={pickerScope === 'custom'} onClick={() => { setPickerScope((current) => current === 'custom' ? 'tables' : 'custom'); setQuery(''); }}><Pencil size={12} aria-hidden="true" />Custom source<ChevronDown size={11} className={pickerScope === 'custom' ? 'rotate' : ''} /></button>
+              <div className="popover-title source-picker-title">{filterMode ? 'Source library' : 'Add sources'}</div>
+              <div className="source-scope-buttons" aria-label="Add source from">
+                <button className={tablesScopeActive ? 'is-active' : ''} type="button" aria-expanded={tablesScopeActive} onClick={() => chooseScope('tables')}><Table2 size={12} aria-hidden="true" />Tables<ChevronDown size={11} className={tablesScopeActive ? 'rotate' : ''} /></button>
+                {!fieldOwner && <button className={pickerScope === 'kpis' ? 'is-active' : ''} type="button" aria-expanded={pickerScope === 'kpis'} onClick={() => chooseScope('kpis')}><Gauge size={12} aria-hidden="true" />Other KPIs<ChevronDown size={11} className={pickerScope === 'kpis' ? 'rotate' : ''} /></button>}
+                <button className={pickerScope === 'lookups' ? 'is-active' : ''} type="button" aria-expanded={pickerScope === 'lookups'} onClick={() => chooseScope('lookups')}><BookOpen size={12} aria-hidden="true" />Lookups<ChevronDown size={11} className={pickerScope === 'lookups' ? 'rotate' : ''} /></button>
+                <button className={pickerScope === 'variables' ? 'is-active' : ''} type="button" aria-expanded={pickerScope === 'variables'} onClick={() => chooseScope('variables')}><VariableIcon size={12} aria-hidden="true" />Constants<ChevronDown size={11} className={pickerScope === 'variables' ? 'rotate' : ''} /></button>
+                <button className={pickerScope === 'custom' ? 'is-active' : ''} type="button" aria-expanded={pickerScope === 'custom'} onClick={() => chooseScope('custom')}><Pencil size={12} aria-hidden="true" />Custom source<ChevronDown size={11} className={pickerScope === 'custom' ? 'rotate' : ''} /></button>
+              </div>
+              {!filterMode && fieldSearch}
             </div>
-            </div>
-            {tablesScopeActive ? <SourceFieldQuickPicker config={config} sources={kpi.sources} fieldOwner={fieldOwner} onToggle={toggleDataField} tableFilter={filterMode ? { selected: filterMode.tables, onToggle: toggleFilterTable } : undefined} /> : null}
+            {filterMode && fieldSearch}
             {tablesScopeActive ? <div className="source-table-group-picker">
               <div className="source-table-group-picker-title">Source tables <small>Select a table or group</small></div>
               {tableSourceCategories.map((category) => <section className="table-source-category" key={category}>

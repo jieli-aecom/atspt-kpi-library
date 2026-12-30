@@ -13,12 +13,15 @@ export type TransferGroup = keyof typeof transferGroups;
 // The library also describes planned transfers. Keep its stable IDs separate from L3 release names.
 export const l3LayerNames = {
   TMC: 'INRIX', Rhino: 'RHINO', TDM: 'TDM', OSM: 'OSM',
-  cell: 'Cells', taz: 'TAZs', subRegion: 'Sub-Regions', corridor: 'Corridor Tags'
+  cell: 'Cells', taz: 'TAZs', subRegion: 'Sub-Regions', region: 'Region', corridor: 'Corridor Tags'
 } as const;
+const l3ZoneTargets = ['cell', 'taz', 'subRegion', 'region', 'corridor'] as const;
 export const l3Targets: Record<LinkNetwork | 'Point', readonly (LinkNetwork | SpatialScaleKey)[]> = {
-  Point: ['TDM', 'OSM'], TMC: ['TDM'], Rhino: ['TDM', 'OSM', 'corridor'],
-  TDM: ['OSM', 'Rhino', 'cell', 'taz', 'subRegion', 'corridor'],
-  OSM: ['cell', 'taz', 'subRegion', 'corridor']
+  Point: ['TDM', 'OSM'],
+  TMC: ['TDM', 'OSM'], // L3 routes INRIX to OSM through TDM in a single request.
+  Rhino: ['TDM', 'OSM', ...l3ZoneTargets],
+  TDM: ['OSM', 'Rhino', ...l3ZoneTargets],
+  OSM: l3ZoneTargets
 };
 
 // Structural point columns go on the upload rows, independently of the declared attributes.
